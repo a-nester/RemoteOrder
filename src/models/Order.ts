@@ -26,6 +26,7 @@ export type Order = {
   warehouseId?: string;
   currency: string;
   status: OrderStatus;
+  docNumber?: string;
   createdAt: number;
   updatedAt?: number;
   clientId?: string;

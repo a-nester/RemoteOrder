@@ -43,7 +43,8 @@
         {
           "photosPermission": "The app accesses your photos to let you upload product images."
         }
-      ]
+      ],
+      "expo-status-bar"
     ]
   }
 }

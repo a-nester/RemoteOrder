@@ -10,6 +10,7 @@ import {
   TextInput,
   ActivityIndicator,
   Alert,
+  Linking,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useAuthStore } from "../../store/auth.store";
@@ -46,6 +47,8 @@ export default function CollectionPlannerScreen() {
 
   // Add Client Modal State
   const [isAddModalOpen, setIsAddModalOpen] = useState<boolean>(false);
+  const [infoClient, setInfoClient] = useState<Counterparty | null>(null);
+  const [moveItem, setMoveItem] = useState<CollectionItem | null>(null);
   const [allCounterparties, setAllCounterparties] = useState<Counterparty[]>([]);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [selectedClientIds, setSelectedClientIds] = useState<string[]>([]);
@@ -122,6 +125,30 @@ export default function CollectionPlannerScreen() {
   };
 
   // Handle delete schedule item
+  const handleOpenClientInfo = async (clientId: string) => {
+    try {
+      const cps = await CounterpartyService.getAll();
+      const found = cps.find((c) => String(c.id) === String(clientId));
+      if (found) setInfoClient(found);
+      else Alert.alert("Інфо", "Дані контрагента не знайдено");
+    } catch {
+      Alert.alert("Помилка", "Не вдалося завантажити дані клієнта");
+    }
+  };
+
+  const handleMoveToDay = async (dayId: number) => {
+    if (!moveItem) return;
+    try {
+      await collectionService.updateDay(moveItem.id, dayId);
+      setItems((prev) =>
+        prev.map((i) => (i.id === moveItem.id ? { ...i, dayOfWeek: dayId } : i))
+      );
+      setMoveItem(null);
+    } catch {
+      Alert.alert("Помилка", "Не вдалося перенести візит");
+    }
+  };
+
   const handleDeleteItem = (id: number, clientName: string) => {
     Alert.alert(
       "Видалення візиту",
@@ -336,9 +363,20 @@ export default function CollectionPlannerScreen() {
             return (
               <View style={[styles.itemCard, isDarkMode && styles.darkCard]}>
                 <View style={styles.itemHeader}>
-                  <Text style={[styles.clientName, isDarkMode && styles.darkText]}>
-                    {item.client_name}
-                  </Text>
+                  <TouchableOpacity
+                    style={{ flex: 1 }}
+                    onPress={() => handleOpenClientInfo(item.client_id)}
+                  >
+                    <Text style={[styles.clientName, isDarkMode && styles.darkText]}>
+                      {item.client_name}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={{ marginRight: 12 }}
+                    onPress={() => setMoveItem(item)}
+                  >
+                    <Ionicons name="calendar-outline" size={18} color="#4F46E5" />
+                  </TouchableOpacity>
                   <TouchableOpacity
                     onPress={() => handleDeleteItem(item.id, item.client_name)}
                   >
@@ -508,6 +546,81 @@ export default function CollectionPlannerScreen() {
                 </Text>
               </TouchableOpacity>
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Client Info Modal */}
+      <Modal visible={!!infoClient} transparent animationType="fade" onRequestClose={() => setInfoClient(null)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalBox, isDarkMode && styles.darkCard]}>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, isDarkMode && styles.darkText]}>
+                {infoClient?.name}
+              </Text>
+              <TouchableOpacity onPress={() => setInfoClient(null)}>
+                <Ionicons name="close" size={24} color="#6B7280" />
+              </TouchableOpacity>
+            </View>
+            {infoClient?.phone ? (
+              <TouchableOpacity
+                style={[styles.pickerOption, { flexDirection: "row", alignItems: "center", gap: 8 }]}
+                onPress={() => Linking.openURL(`tel:${infoClient.phone}`)}
+              >
+                <Ionicons name="call-outline" size={18} color="#059669" />
+                <Text style={{ fontSize: 15, color: "#059669", fontWeight: "700" }}>
+                  {infoClient.phone}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+            {infoClient?.address ? (
+              <View style={styles.pickerOption}>
+                <Text style={[styles.pickerOptionText, isDarkMode && styles.darkText]}>
+                  📍 {infoClient.address}
+                </Text>
+              </View>
+            ) : null}
+            {infoClient?.contactPerson ? (
+              <View style={styles.pickerOption}>
+                <Text style={[styles.pickerOptionText, isDarkMode && styles.darkText]}>
+                  👤 {infoClient.contactPerson}
+                </Text>
+              </View>
+            ) : null}
+            <TouchableOpacity style={styles.closeModalButton} onPress={() => setInfoClient(null)}>
+              <Text style={styles.closeModalButtonText}>Закрити</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Move Day Modal */}
+      <Modal visible={!!moveItem} transparent animationType="fade" onRequestClose={() => setMoveItem(null)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalBox, isDarkMode && styles.darkCard]}>
+            <Text style={[styles.modalTitle, isDarkMode && styles.darkText]}>
+              Перенести {moveItem?.client_name} на день:
+            </Text>
+            {DAYS_OF_WEEK.map((d) => (
+              <TouchableOpacity
+                key={d.id}
+                style={styles.pickerOption}
+                onPress={() => handleMoveToDay(d.id)}
+              >
+                <Text
+                  style={[
+                    styles.pickerOptionText,
+                    isDarkMode && styles.darkText,
+                    moveItem?.dayOfWeek === d.id && styles.activePickerText,
+                  ]}
+                >
+                  {d.full}
+                </Text>
+              </TouchableOpacity>
+            ))}
+            <TouchableOpacity style={styles.closeModalButton} onPress={() => setMoveItem(null)}>
+              <Text style={styles.closeModalButtonText}>Скасувати</Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>

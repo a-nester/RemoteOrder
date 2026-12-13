@@ -1,31 +1,28 @@
-import { View, ActivityIndicator } from "react-native";
-import { useAuthStore } from "../store/auth.store";
+import { View, ActivityIndicator } from 'react-native';
+import { useAuthStore } from '../store/auth.store';
 
-import LoginScreen from "../screens/LoginScreen";
-import AdminHomeScreen from "../screens/admin/AdminHomeScreen";
-import ManagerHomeScreen from "../screens/manager/ManagerHomeScreen";
-import ClientHomeScreen from "../screens/client/ClientHomeScreen";
+import LoginScreen from '../screens/LoginScreen';
+import CrmShell from '../navigation/CrmShell';
+import ClientHomeScreen from '../screens/client/ClientHomeScreen';
 
 export default function AppRouter() {
-  const { user, isHydrated } = useAuthStore();
+  const { user, token, isHydrated } = useAuthStore();
 
-  // ⏳ ЧЕКАЄМО ВІДНОВЛЕННЯ STORE
   if (!isHydrated) {
     return (
-      <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
+      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
         <ActivityIndicator size="large" />
       </View>
     );
   }
 
-  if (!user) return <LoginScreen />;
+  if (!user || !token) return <LoginScreen />;
 
   switch (user.role) {
-    case "admin":
-      return <AdminHomeScreen />;
-    case "manager":
-      return <ManagerHomeScreen />;
-    case "client":
+    case 'admin':
+    case 'manager':
+      return <CrmShell />;
+    case 'client':
       return <ClientHomeScreen />;
     default:
       return null;

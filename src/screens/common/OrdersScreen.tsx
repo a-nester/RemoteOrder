@@ -12,15 +12,15 @@ import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import OrderCreateScreen from "../orders/OrderCreateScreen";
-
-// ... inside component ...
+import { OrderAnalysisModal } from "../crm/documents/OrderAnalysisModal";
 
 interface OrdersScreenProps {
     onBack: () => void;
     role?: string;
+    onOpenDetails?: (orderId: string) => void;
 }
 
-export default function OrdersScreen({ onBack }: OrdersScreenProps) {
+export default function OrdersScreen({ onBack, onOpenDetails }: OrdersScreenProps) {
     const { t } = useTranslation();
     const { colors } = useTheme();
     const insets = useSafeAreaInsets();
@@ -31,6 +31,7 @@ export default function OrdersScreen({ onBack }: OrdersScreenProps) {
     const [filteredOrders, setFilteredOrders] = useState<Order[]>([]);
     const [searchTerm, setSearchTerm] = useState("");
     const [isCreating, setIsCreating] = useState(false);
+    const [isAnalysisOpen, setIsAnalysisOpen] = useState(false);
 
     // Default dates
     const [startDate, setStartDate] = useState(() => {
@@ -122,7 +123,11 @@ export default function OrdersScreen({ onBack }: OrdersScreenProps) {
     );
 
     const renderItem = ({ item }: { item: Order }) => (
-        <View style={styles.card}>
+        <TouchableOpacity
+            style={styles.card}
+            activeOpacity={0.8}
+            onPress={() => onOpenDetails ? onOpenDetails(item.id) : handleEditOrder(item)}
+        >
             <View style={styles.cardRowHeader}>
                  <View style={styles.rowLeft}>
                     <Text style={styles.dateText}>{new Date(item.date).toLocaleDateString()}</Text>
@@ -141,7 +146,7 @@ export default function OrdersScreen({ onBack }: OrdersScreenProps) {
                     </TouchableOpacity>
                  </View>
             </View>
-        </View>
+        </TouchableOpacity>
     );
 
     if (isCreating) {
@@ -158,6 +163,9 @@ export default function OrdersScreen({ onBack }: OrdersScreenProps) {
                 <Text style={styles.headerTitle}>{t('menu.orders')}</Text>
                 
                 <View style={{flexDirection: 'row', gap: 10, alignItems: 'center'}}>
+                    <TouchableOpacity onPress={() => setIsAnalysisOpen(true)} style={styles.createButton} activeOpacity={0.7}>
+                         <Ionicons name="stats-chart-outline" size={18} color={colors.background} />
+                    </TouchableOpacity>
                     <TouchableOpacity onPress={() => loadAllOrders()} style={styles.createButton} activeOpacity={0.7}>
                          <Ionicons name="refresh" size={20} color={colors.background} />
                     </TouchableOpacity>
@@ -211,6 +219,11 @@ export default function OrdersScreen({ onBack }: OrdersScreenProps) {
                 ListEmptyComponent={
                     <Text style={styles.emptyText}>{loading ? t('common.loading', 'Loading...') : t('common.noData', 'No orders found')}</Text>
                 }
+            />
+
+            <OrderAnalysisModal
+                visible={isAnalysisOpen}
+                onClose={() => setIsAnalysisOpen(false)}
             />
         </View>
     );

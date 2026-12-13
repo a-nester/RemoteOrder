@@ -1,7 +1,34 @@
-import axios from "axios";
-import { API_URL } from "../constants/api";
-import { useAuthStore } from "../store/auth.store";
-import type { Role } from "../store/auth.store";
+import { apiClient } from './api.client';
+import type { Role } from '../store/auth.store';
+
+export interface UserPermissions {
+  priceEditor?: {
+    priceSettings?: boolean;
+    priceTypes?: boolean;
+  };
+  reports?: {
+    stockBalances?: boolean;
+    inventory?: boolean;
+    sales?: boolean;
+    reconciliation?: boolean;
+    cashflow?: boolean;
+  };
+  finance?: {
+    transactions?: boolean;
+    cashboxes?: boolean;
+  };
+  documents?: {
+    orders?: boolean;
+    realizations?: boolean;
+    routeSheets?: boolean;
+    goodsReceipts?: boolean;
+    buyerReturns?: boolean;
+    supplierReturns?: boolean;
+    inventoryCount?: boolean;
+    stockTransfers?: boolean;
+  };
+  canUnpostRealization?: boolean;
+}
 
 export interface User {
   id: string | number;
@@ -13,33 +40,29 @@ export interface User {
   visiblePriceTypes?: string[];
   counterpartyId?: string | null;
   organizationId?: number | null;
-  permissions?: any;
+  permissions?: UserPermissions;
 }
-
-const BASE_URL = `${API_URL}/users`;
-
-const getAuthHeader = () => {
-  const token = useAuthStore.getState().token;
-  return token ? { Authorization: `Bearer ${token}` } : {};
-};
 
 export const UsersService = {
   getUsers: async (): Promise<User[]> => {
-    const response = await axios.get(BASE_URL, { headers: getAuthHeader() });
+    const response = await apiClient.get<User[]>('/admin/users');
     return response.data;
   },
 
   createUser: async (data: Partial<User> & { password?: string }): Promise<User> => {
-    const response = await axios.post(BASE_URL, data, { headers: getAuthHeader() });
+    const response = await apiClient.post<User>('/admin/users', data);
     return response.data;
   },
 
-  updateUser: async (id: string | number, data: Partial<User> & { password?: string }): Promise<User> => {
-    const response = await axios.put(`${BASE_URL}/${id}`, data, { headers: getAuthHeader() });
+  updateUser: async (
+    id: string | number,
+    data: Partial<User> & { password?: string }
+  ): Promise<User> => {
+    const response = await apiClient.put<User>(`/admin/users/${id}`, data);
     return response.data;
   },
 
   deleteUser: async (id: string | number): Promise<void> => {
-    await axios.delete(`${BASE_URL}/${id}`, { headers: getAuthHeader() });
+    await apiClient.delete(`/admin/users/${id}`);
   },
 };
