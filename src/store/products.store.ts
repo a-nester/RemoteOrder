@@ -4,6 +4,7 @@ import { getAllProducts } from "../db/productsDb";
 import { ProductsService } from "../services/products.service";
 import { PriceTypesService } from "../services/priceTypes.service";
 import { CounterpartyService } from "../services/counterparty.service";
+import { ClientPriceDocumentsService } from "../services/clientPriceDocuments.service";
 
 interface ProductsState {
     products: Product[];
@@ -27,11 +28,12 @@ export const useProductsStore = create<ProductsState>((set, get) => ({
         try {
             set({ refreshing: true });
 
-            // 1. Fetch from API and update local DB (both products and price types)
+            // 1. Fetch from API and update local DB (products, price types, counterparties & client discounts)
             await Promise.all([
                 ProductsService.syncProducts(),
                 PriceTypesService.syncPriceTypes(),
-                CounterpartyService.syncCounterparties()
+                CounterpartyService.syncCounterparties(),
+                ClientPriceDocumentsService.syncAllActiveDiscounts(),
             ]);
 
             // 2. Reload from local DB to update UI

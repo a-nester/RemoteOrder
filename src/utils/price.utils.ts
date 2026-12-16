@@ -13,9 +13,23 @@ export function getEffectiveProductPrice(
   priceSlug: string,
   discountsMap: Record<string, ActiveClientDiscount | number> = {}
 ): EffectivePriceResult {
-  const rawBase = product.prices?.[priceSlug];
-  const isPriceMissing = rawBase === undefined || rawBase === null || Number.isNaN(Number(rawBase));
-  const basePrice = isPriceMissing ? 0 : Number(rawBase);
+  const pricesObj = product.prices || {};
+  const rawSlug = pricesObj[priceSlug];
+  const hasSlugPrice =
+    rawSlug !== undefined && rawSlug !== null && rawSlug !== ('' as any) && !Number.isNaN(Number(rawSlug));
+  const rawFallback = pricesObj.standard;
+  const hasFallbackPrice =
+    rawFallback !== undefined &&
+    rawFallback !== null &&
+    rawFallback !== ('' as any) &&
+    !Number.isNaN(Number(rawFallback));
+
+  const isPriceMissing = !hasSlugPrice && !hasFallbackPrice;
+  const basePrice = hasSlugPrice
+    ? Number(rawSlug)
+    : hasFallbackPrice
+    ? Number(rawFallback)
+    : 0;
 
   const pid = String(product.id);
   const discEntry =

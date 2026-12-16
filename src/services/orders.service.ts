@@ -1,6 +1,33 @@
 import { API_URL } from "../constants/api";
 import { useAuthStore } from "../store/auth.store";
+import { useNetworkStore } from "../store/network.store";
 import { Order, OrderStatus } from "../models/Order";
+
+const SYNC_TIMEOUT_MS = 12000;
+
+async function fetchWithTimeout(url: string, options: RequestInit = {}, timeoutMs = SYNC_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const token = useAuthStore.getState().token;
+  try {
+    const response = await fetch(url, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(options.headers || {}),
+      },
+      signal: controller.signal,
+    });
+    useNetworkStore.getState().setOnline(true);
+    return response;
+  } catch (err) {
+    useNetworkStore.getState().setOnline(false);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // Mock Data
 let MOCK_ORDERS: Order[] = [
@@ -61,7 +88,7 @@ export const OrdersService = {
     return filtered.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
   },
 
-  async syncOrder(order: Order, operation: 'INSERT' | 'UPDATE' = 'INSERT') {
+  async syncOrder(order: Order, operation: 'INSERT' | 'UPDATE' = 'INSERT'): Promise<any> {
     const userId = useAuthStore.getState().user?.id || '1';
     try {
       const syncPayload = {
@@ -76,7 +103,8 @@ export const OrdersService = {
               status: order.status,
               total: order.amount,
               date: order.date,
-              isDeleted: order.isDeleted,
+              comment: order.comment || null,
+              isDeleted: !!order.isDeleted,
               items: order.items?.map((i: any) => ({
                 id: i.productId,
                 count: i.quantity,
@@ -87,9 +115,8 @@ export const OrdersService = {
         ]
       };
 
-      const response = await fetch(`${API_URL}/sync/push`, {
+      const response = await fetchWithTimeout(`${API_URL}/sync/push`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(syncPayload)
       });
 
@@ -102,17 +129,20 @@ export const OrdersService = {
       }
 
       // Check individual results
+      let syncedData: any = null;
       if (json.results) {
         json.results.forEach((res: any) => {
           if (!res.success) {
             console.error(`[Sync] Item sync failed: ${res.error}`);
             throw new Error(res.error);
           }
+          if (res.data) syncedData = res.data;
         });
       }
+      return syncedData;
     } catch (e) {
       console.error("[Sync] Order sync exception:", e);
-      throw e; // Rethrow so createOrder waits/fails
+      throw e;
     }
   },
 
@@ -132,15 +162,21 @@ export const OrdersService = {
         ]
       };
 
-      const response = await fetch(`${API_URL}/sync/push`, {
+      const response = await fetchWithTimeout(`${API_URL}/sync/push`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(syncPayload)
       });
 
       const json = await response.json();
       if (!response.ok || (json.success === false)) {
         throw new Error(json.error || "Delete failed");
+      }
+      if (json.results) {
+        json.results.forEach((res: any) => {
+          if (!res.success) {
+            throw new Error(res.error || "Delete failed");
+          }
+        });
       }
     } catch (e) {
       console.error("[Sync] Hard Delete exception:", e);
@@ -188,9 +224,8 @@ export const OrdersService = {
     const userId = useAuthStore.getState().user?.id || '1';
     try {
       console.log(`[Sync] Pulling orders since ${new Date(lastSyncTime).toISOString()}...`);
-      const response = await fetch(`${API_URL}/sync/pull`, {
+      const response = await fetchWithTimeout(`${API_URL}/sync/pull`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ userId, lastSync: lastSyncTime })
       });
 

@@ -7,13 +7,17 @@ CREATE TABLE IF NOT EXISTS orders (
   amount REAL NOT NULL,
   currency TEXT NOT NULL,
   status TEXT NOT NULL,
+  docNumber TEXT,
   createdAt INTEGER NOT NULL,
   updatedAt INTEGER,
   clientId TEXT,
   clientEmail TEXT,
   comment TEXT,
   isDraft INTEGER DEFAULT 0,
-  isDeleted INTEGER DEFAULT 0
+  isDeleted INTEGER DEFAULT 0,
+  syncStatus TEXT DEFAULT 'SYNCED',
+  syncOperation TEXT,
+  syncError TEXT
 );
 `;
 
@@ -88,5 +92,17 @@ CREATE TABLE IF NOT EXISTS warehouses (
   address TEXT,
   updatedAt INTEGER,
   isDeleted INTEGER DEFAULT 0
+);
+`;
+
+export const CREATE_CLIENT_DISCOUNTS_TABLE = `
+CREATE TABLE IF NOT EXISTS client_discounts (
+  counterpartyId TEXT NOT NULL,
+  productId TEXT NOT NULL,
+  discountPercent REAL NOT NULL,
+  roundingMethod TEXT,
+  roundingValue REAL,
+  updatedAt INTEGER NOT NULL,
+  PRIMARY KEY (counterpartyId, productId)
 );
 `;

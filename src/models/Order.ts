@@ -16,6 +16,9 @@ export type OrderItem = {
   total: number;
 };
 
+export type OrderSyncStatus = "SYNCED" | "PENDING";
+export type OrderSyncOperation = "INSERT" | "UPDATE" | "DELETE" | null;
+
 export type Order = {
   id: string;
   date: string; // ISO Date string
@@ -34,5 +37,8 @@ export type Order = {
   comment?: string;
   isDraft: number; // 0 or 1 for SQLite boolean
   isDeleted?: number | boolean;
+  syncStatus?: OrderSyncStatus;
+  syncOperation?: OrderSyncOperation;
+  syncError?: string | null;
   items?: OrderItem[];
 };

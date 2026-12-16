@@ -126,7 +126,7 @@ export default function SupplierReturnFormScreen({
 
   const purchaseSlug = useMemo(() => {
     if (selectedSupplier?.priceTypeId) {
-      const pt = priceTypes.find((p) => p.id === selectedSupplier.priceTypeId);
+      const pt = priceTypes.find((p) => String(p.id) === String(selectedSupplier.priceTypeId));
       if (pt?.slug) return pt.slug;
     }
     const enterPt = priceTypes.find(

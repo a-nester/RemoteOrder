@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   View,
   Text,
+  TextInput,
   StyleSheet,
   TouchableOpacity,
   SectionList,
@@ -11,6 +12,13 @@ import {
 } from "react-native";
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useProductsStore } from "../../store/products.store";
+import { OrganizationService } from "../../services/organization.service";
+import {
+  getCachedAllowedCategoriesSync,
+  loadCachedAllowedCategories,
+  subscribeAllowedCategories,
+  filterProductsByAllowedCategories,
+} from "../../utils/categories.utils";
 import { Product } from "../../types/product";
 
 interface Props {
@@ -30,8 +38,47 @@ export default function ProductsScreen({ onBack, role = "client", onSelectProduc
   const [isManagingPrices, setIsManagingPrices] = useState(false);
 
   const [expandedCategories, setExpandedCategories] = useState<Set<string>>(new Set());
+  const [collapsedCategories, setCollapsedCategories] = useState<Set<string>>(new Set());
+  const [searchQuery, setSearchQuery] = useState("");
+  const [allowedCategories, setAllowedCategories] = useState<string[] | null | undefined>(() =>
+    getCachedAllowedCategoriesSync()
+  );
+
+  useEffect(() => {
+    const unsubscribe = subscribeAllowedCategories((cats) => {
+      setAllowedCategories(cats);
+    });
+    let active = true;
+    loadCachedAllowedCategories().then((cached) => {
+      if (active && cached !== undefined) {
+        setAllowedCategories((prev) => (prev === undefined ? cached : prev));
+      }
+    });
+    OrganizationService.getAllowedCategories().then((cats) => {
+      if (active) setAllowedCategories(cats);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  const isCategoryExpanded = (category: string) => {
+    if (searchQuery.trim().length > 0) return true;
+    if (onSelectProduct) return !collapsedCategories.has(category);
+    return expandedCategories.has(category);
+  };
 
   const toggleCategory = (category: string) => {
+    if (onSelectProduct) {
+      setCollapsedCategories((prev) => {
+        const next = new Set(prev);
+        if (next.has(category)) next.delete(category);
+        else next.add(category);
+        return next;
+      });
+      return;
+    }
     setExpandedCategories(prev => {
         const next = new Set(prev);
         if (next.has(category)) {
@@ -43,9 +90,17 @@ export default function ProductsScreen({ onBack, role = "client", onSelectProduc
     });
   };
 
+  const visibleProducts = useMemo(() => {
+    if (allowedCategories === undefined) return [];
+    const allowed = filterProductsByAllowedCategories(products, allowedCategories);
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return allowed;
+    return allowed.filter((p) => p.name.toLowerCase().includes(q));
+  }, [products, allowedCategories, searchQuery]);
+
   const sections = useMemo(() => {
-    const grouped = products.reduce((acc, product) => {
-      const category = product.category || "Інше";
+    const grouped = visibleProducts.reduce((acc, product) => {
+      const category = (product.category || "").trim() || "Інше";
       if (!acc[category]) {
         acc[category] = [];
       }
@@ -53,15 +108,31 @@ export default function ProductsScreen({ onBack, role = "client", onSelectProduc
       return acc;
     }, {} as Record<string, Product[]>);
 
-    return Object.keys(grouped)
-      .sort()
-      .map((category) => ({
-        title: category,
-        data: expandedCategories.has(category) 
-            ? grouped[category].sort((a, b) => a.name.localeCompare(b.name))
-            : [],
-      }));
-  }, [products, expandedCategories]);
+    const hasSearch = searchQuery.trim().length > 0;
+    const allowedOrder = Array.isArray(allowedCategories)
+      ? allowedCategories.map((c) => c.trim().toLowerCase())
+      : null;
+
+    const sortedKeys = Object.keys(grouped).sort((a, b) => {
+      if (allowedOrder && allowedOrder.length > 0) {
+        const idxA = allowedOrder.indexOf(a.toLowerCase());
+        const idxB = allowedOrder.indexOf(b.toLowerCase());
+        if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+        if (idxA !== -1) return -1;
+        if (idxB !== -1) return 1;
+      }
+      return a.localeCompare(b);
+    });
+
+    return sortedKeys.map((category) => ({
+      title: category,
+      count: grouped[category].length,
+      data:
+        hasSearch || (onSelectProduct ? !collapsedCategories.has(category) : expandedCategories.has(category))
+          ? grouped[category].sort((a, b) => a.name.localeCompare(b.name))
+          : [],
+    }));
+  }, [visibleProducts, expandedCategories, collapsedCategories, onSelectProduct, searchQuery, allowedCategories]);
 
   if (isManagingPrices) {
       return (
@@ -122,11 +193,11 @@ export default function ProductsScreen({ onBack, role = "client", onSelectProduc
   );
 
   const renderSectionHeader = ({
-    section: { title },
+    section: { title, count },
   }: {
-    section: { title: string };
+    section: { title: string; count: number };
   }) => {
-    const isExpanded = expandedCategories.has(title);
+    const isExpanded = isCategoryExpanded(title);
     return (
         <TouchableOpacity 
             style={styles.sectionHeader}
@@ -134,7 +205,7 @@ export default function ProductsScreen({ onBack, role = "client", onSelectProduc
             activeOpacity={0.7}
         >
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Text style={styles.sectionTitle}>{title}</Text>
+                <Text style={styles.sectionTitle}>{title} ({count})</Text>
                 <Text style={{ fontSize: 18, color: '#475569' }}>
                     {isExpanded ? "▲" : "▼"}
                 </Text>
@@ -149,9 +220,11 @@ export default function ProductsScreen({ onBack, role = "client", onSelectProduc
         <TouchableOpacity onPress={onBack} style={styles.backButton}>
           <Text style={styles.backButtonText}>← Назад</Text>
         </TouchableOpacity>
-        <Text style={styles.title}>Товари ({products.length})</Text>
+        <Text style={styles.title}>
+          {onSelectProduct ? "Підбір товарів" : "Товари"} ({visibleProducts.length})
+        </Text>
         <View style={{ width: 60, flexDirection: 'row', justifyContent: 'flex-end' }}>
-            {role === 'admin' && (
+            {role === 'admin' && !onSelectProduct && (
                 <TouchableOpacity onPress={() => setIsManagingPrices(true)}>
                     <Text style={{ fontSize: 20 }}>🏷️</Text>
                 </TouchableOpacity>
@@ -159,7 +232,18 @@ export default function ProductsScreen({ onBack, role = "client", onSelectProduc
         </View>
       </View>
 
-      {loading ? (
+      <View style={styles.searchContainer}>
+        <TextInput
+          style={styles.searchInput}
+          placeholder="Пошук товару..."
+          placeholderTextColor="#94A3B8"
+          value={searchQuery}
+          onChangeText={setSearchQuery}
+          clearButtonMode="while-editing"
+        />
+      </View>
+
+      {loading || allowedCategories === undefined ? (
         <View style={styles.center}>
           <Text>Завантаження...</Text>
         </View>
@@ -171,14 +255,15 @@ export default function ProductsScreen({ onBack, role = "client", onSelectProduc
           renderSectionHeader={renderSectionHeader}
           contentContainerStyle={styles.list}
           stickySectionHeadersEnabled={false}
-          extraData={expandedCategories}
+          keyboardShouldPersistTaps="handled"
+          extraData={[expandedCategories, collapsedCategories, searchQuery]}
           ListEmptyComponent={
             <Text style={styles.emptyText}>Список товарів порожній</Text>
           }
         />
       )}
 
-      {role === 'admin' && (
+      {role === 'admin' && !onSelectProduct && (
           <TouchableOpacity 
             style={styles.fab}
             onPress={() => setIsCreating(true)}
@@ -250,6 +335,22 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 18,
     fontWeight: "700",
+    color: "#1E293B",
+  },
+  searchContainer: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 4,
+    backgroundColor: "#F5F7FA",
+  },
+  searchInput: {
+    backgroundColor: "#fff",
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 15,
     color: "#1E293B",
   },
   list: {

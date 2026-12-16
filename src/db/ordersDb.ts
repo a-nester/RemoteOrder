@@ -24,6 +24,21 @@ export function initOrdersTable() {
     }
 
     db.execSync(CREATE_ORDERS_TABLE);
+
+    // Safe additive migrations for existing installations
+    const updatedCols = db.getAllSync("PRAGMA table_info(orders)") as any[];
+    if (!updatedCols.some((c) => c.name === "docNumber")) {
+      db.execSync("ALTER TABLE orders ADD COLUMN docNumber TEXT");
+    }
+    if (!updatedCols.some((c) => c.name === "syncStatus")) {
+      db.execSync("ALTER TABLE orders ADD COLUMN syncStatus TEXT DEFAULT 'SYNCED'");
+    }
+    if (!updatedCols.some((c) => c.name === "syncOperation")) {
+      db.execSync("ALTER TABLE orders ADD COLUMN syncOperation TEXT");
+    }
+    if (!updatedCols.some((c) => c.name === "syncError")) {
+      db.execSync("ALTER TABLE orders ADD COLUMN syncError TEXT");
+    }
   } catch (e) {
     console.error("Failed to init orders table", e);
   }
@@ -45,13 +60,77 @@ export function getAllOrders(): Order[] {
 }
 
 /**
- * GET ARCHIVED ORDERS (Deleted)
+ * GET ARCHIVED ORDERS (Deleted, excluding orders queued for permanent hard delete)
  */
 export function getArchivedOrders(): Order[] {
   const orders = db.getAllSync<any>(
-    "SELECT * FROM orders WHERE isDeleted = 1 ORDER BY updatedAt DESC"
+    "SELECT * FROM orders WHERE isDeleted = 1 AND COALESCE(syncOperation, '') != 'DELETE' ORDER BY updatedAt DESC"
   );
   return orders.map(mapOrderFromDb);
+}
+
+/**
+ * GET PENDING ORDERS FOR OUTBOX SYNC
+ */
+export function getPendingOrders(): Order[] {
+  const orders = db.getAllSync<any>(
+    "SELECT * FROM orders WHERE isDraft = 0 AND syncStatus = 'PENDING' ORDER BY updatedAt ASC"
+  );
+  return orders.map(mapOrderFromDb);
+}
+
+export function getPendingOrderIds(): Set<string> {
+  const rows = db.getAllSync<{ id: string }>(
+    "SELECT id FROM orders WHERE isDraft = 0 AND syncStatus = 'PENDING'"
+  );
+  return new Set(rows.map((r) => r.id));
+}
+
+export function getPendingOrdersCount(): number {
+  const row = db.getFirstSync<{ cnt: number }>(
+    "SELECT COUNT(*) as cnt FROM orders WHERE isDraft = 0 AND syncStatus = 'PENDING'"
+  );
+  return Number(row?.cnt || 0);
+}
+
+export function markOrderSynced(id: string, docNumber?: string | null) {
+  if (docNumber) {
+    db.runSync(
+      "UPDATE orders SET syncStatus = 'SYNCED', syncOperation = NULL, syncError = NULL, docNumber = COALESCE(?, docNumber), updatedAt = ? WHERE id = ?",
+      [docNumber, Date.now(), id]
+    );
+  } else {
+    db.runSync(
+      "UPDATE orders SET syncStatus = 'SYNCED', syncOperation = NULL, syncError = NULL, updatedAt = ? WHERE id = ?",
+      [Date.now(), id]
+    );
+  }
+}
+
+export function markOrderSyncError(id: string, errorMessage: string) {
+  db.runSync(
+    "UPDATE orders SET syncStatus = 'PENDING', syncError = ?, updatedAt = ? WHERE id = ?",
+    [errorMessage.slice(0, 500), Date.now(), id]
+  );
+}
+
+export function markOrderPendingArchive(id: string) {
+  db.runSync(
+    "UPDATE orders SET isDeleted = 1, syncStatus = 'PENDING', syncOperation = COALESCE(syncOperation, 'INSERT'), syncError = NULL, updatedAt = ? WHERE id = ?",
+    [Date.now(), id]
+  );
+}
+
+export function markOrderPendingHardDelete(id: string) {
+  db.runSync(
+    "UPDATE orders SET isDeleted = 1, syncStatus = 'PENDING', syncOperation = 'DELETE', syncError = NULL, updatedAt = ? WHERE id = ?",
+    [Date.now(), id]
+  );
+}
+
+export function getOrderById(id: string): Order | null {
+  const row = db.getFirstSync<any>("SELECT * FROM orders WHERE id = ?", [id]);
+  return row ? mapOrderFromDb(row) : null;
 }
 
 /**
@@ -81,8 +160,9 @@ export function saveOrder(order: Order) {
   db.withTransactionSync(() => {
     // 1. Upsert Order
     db.runSync(
-      `INSERT OR REPLACE INTO orders (id, date, counterpartyId, counterpartyName, amount, currency, status, createdAt, updatedAt, clientId, clientEmail, comment, isDraft, isDeleted)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT OR REPLACE INTO orders
+         (id, date, counterpartyId, counterpartyName, amount, currency, status, docNumber, createdAt, updatedAt, clientId, clientEmail, comment, isDraft, isDeleted, syncStatus, syncOperation, syncError)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         order.id,
         order.date,
@@ -91,13 +171,17 @@ export function saveOrder(order: Order) {
         order.amount,
         order.currency,
         order.status,
+        order.docNumber || null,
         order.createdAt,
         Date.now(), // Always update updatedAt
         order.clientId || null,
         order.clientEmail || null,
         order.comment || null,
         order.isDraft,
-        order.isDeleted || 0
+        order.isDeleted ? 1 : 0,
+        order.syncStatus || "SYNCED",
+        order.syncOperation || null,
+        order.syncError || null,
       ]
     );
 

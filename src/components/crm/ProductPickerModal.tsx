@@ -1,10 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import {
   Modal,
   View,
   Text,
   TouchableOpacity,
-  FlatList,
+  SectionList,
   ScrollView,
   TextInput,
   StyleSheet,
@@ -15,7 +15,16 @@ import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../../context/ThemeContext';
 import { Product } from '../../types/product';
 import { ActiveClientDiscount } from '../../types/clientPriceDocument';
+import { OrganizationService } from '../../services/organization.service';
 import { getEffectiveProductPrice, formatMoney } from '../../utils/price.utils';
+import {
+  getCachedAllowedCategoriesSync,
+  loadCachedAllowedCategories,
+  subscribeAllowedCategories,
+  filterProductsByAllowedCategories,
+  getAllowedCategoryList,
+  groupProductsByCategory,
+} from '../../utils/categories.utils';
 import { SearchBar } from './SearchBar';
 
 interface ProductPickerModalProps {
@@ -43,24 +52,75 @@ export const ProductPickerModal: React.FC<ProductPickerModalProps> = ({
   const [qtyProduct, setQtyProduct] = useState<Product | null>(null);
   const [qtyInput, setQtyInput] = useState('1');
   const [priceInput, setPriceInput] = useState('0');
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  const [allowedCategories, setAllowedCategories] = useState<string[] | null | undefined>(() =>
+    getCachedAllowedCategoriesSync()
+  );
+
+  const toggleGroup = (title: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(title)) next.delete(title);
+      else next.add(title);
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    const unsubscribe = subscribeAllowedCategories((cats) => {
+      setAllowedCategories(cats);
+    });
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    if (!visible) return;
+    let active = true;
+    loadCachedAllowedCategories().then((cached) => {
+      if (active && cached !== undefined) {
+        setAllowedCategories((prev) => (prev === undefined ? cached : prev));
+      }
+    });
+    OrganizationService.getAllowedCategories().then((cats) => {
+      if (active) setAllowedCategories(cats);
+    });
+    return () => {
+      active = false;
+    };
+  }, [visible]);
 
   const categories = useMemo(() => {
-    const set = new Set<string>();
-    products.forEach((p) => {
-      if (p.category) set.add(p.category);
-    });
-    return ['ALL', ...Array.from(set).sort()];
-  }, [products]);
+    if (allowedCategories === undefined) return ['ALL'];
+    return ['ALL', ...getAllowedCategoryList(products, allowedCategories)];
+  }, [products, allowedCategories]);
+
+  useEffect(() => {
+    if (selectedCategory !== 'ALL' && !categories.includes(selectedCategory)) {
+      setSelectedCategory('ALL');
+    }
+  }, [categories, selectedCategory]);
 
   const filtered = useMemo(() => {
+    if (allowedCategories === undefined) return [];
+    const allowedList = filterProductsByAllowedCategories(products, allowedCategories);
     const q = search.trim().toLowerCase();
-    return products.filter((p) => {
-      if (p.isDeleted) return false;
-      if (selectedCategory !== 'ALL' && p.category !== selectedCategory) return false;
+    const selCatLower = selectedCategory.trim().toLowerCase();
+    return allowedList.filter((p) => {
+      if (
+        selectedCategory !== 'ALL' &&
+        (p.category || '').trim().toLowerCase() !== selCatLower
+      ) {
+        return false;
+      }
       if (q && !p.name.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [products, search, selectedCategory]);
+  }, [products, search, selectedCategory, allowedCategories]);
+
+  const sections = useMemo(() => {
+    const activeCollapsed = search.trim().length > 0 ? undefined : collapsedGroups;
+    return groupProductsByCategory(filtered, allowedCategories, activeCollapsed);
+  }, [filtered, allowedCategories, collapsedGroups, search]);
 
   const openQtyPrompt = (product: Product) => {
     const eff = getEffectiveProductPrice(product, priceSlug, discountsMap);
@@ -131,11 +191,45 @@ export const ProductPickerModal: React.FC<ProductPickerModalProps> = ({
           </ScrollView>
         </View>
 
-        <FlatList
-          data={filtered}
+        <SectionList
+          sections={sections}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.listContent}
           keyboardShouldPersistTaps="handled"
+          stickySectionHeadersEnabled
+          ListEmptyComponent={
+            <View style={styles.emptyBox}>
+              <Text style={styles.metaText}>Товарів не знайдено</Text>
+            </View>
+          }
+          renderSectionHeader={({ section }) => {
+            const isCollapsed = search.trim().length === 0 && collapsedGroups.has(section.title);
+            return (
+              <TouchableOpacity
+                activeOpacity={0.7}
+                onPress={() => toggleGroup(section.title)}
+                style={[
+                  styles.sectionHeader,
+                  {
+                    backgroundColor: isDark ? '#1F2937' : '#F3F4F6',
+                    borderBottomColor: colors.border,
+                  },
+                ]}
+              >
+                <Text style={[styles.sectionHeaderText, { color: colors.text }]} numberOfLines={1}>
+                  {section.title}
+                </Text>
+                <View style={styles.sectionHeaderRight}>
+                  <Text style={styles.sectionCount}>{section.count}</Text>
+                  <Ionicons
+                    name={isCollapsed ? 'chevron-down' : 'chevron-up'}
+                    size={16}
+                    color="#6B7280"
+                  />
+                </View>
+              </TouchableOpacity>
+            );
+          }}
           renderItem={({ item }) => {
             const eff = getEffectiveProductPrice(item, priceSlug, discountsMap);
             const stock = stockMap ? stockMap[item.id] : undefined;
@@ -150,9 +244,7 @@ export const ProductPickerModal: React.FC<ProductPickerModalProps> = ({
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.productName, { color: colors.text }]}>{item.name}</Text>
                   <View style={styles.metaRow}>
-                    <Text style={styles.metaText}>
-                      {item.category || 'Без категорії'} • {item.unit}
-                    </Text>
+                    <Text style={styles.metaText}>{item.unit}</Text>
                     {stock !== undefined && (
                       <Text
                         style={[
@@ -167,11 +259,29 @@ export const ProductPickerModal: React.FC<ProductPickerModalProps> = ({
                 </View>
 
                 <View style={styles.priceCol}>
-                  <Text style={[styles.priceValue, { color: colors.primary }]}>
+                  <Text
+                    style={[
+                      styles.priceValue,
+                      {
+                        color:
+                          eff.discountPercent > 0
+                            ? '#059669'
+                            : eff.discountPercent < 0
+                            ? '#D97706'
+                            : colors.primary,
+                      },
+                    ]}
+                  >
                     {formatMoney(eff.price)}
                   </Text>
                   {eff.discountPercent !== 0 && (
-                    <Text style={styles.discountBadge}>-{eff.discountPercent}%</Text>
+                    <Text style={styles.basePriceStrike}>
+                      {formatMoney(eff.basePrice, '')} (
+                      {eff.discountPercent > 0
+                        ? `-${eff.discountPercent}%`
+                        : `+${Math.abs(eff.discountPercent)}%`}
+                      )
+                    </Text>
                   )}
                 </View>
               </TouchableOpacity>
@@ -280,10 +390,25 @@ const styles = StyleSheet.create({
   catsRow: { gap: 6 },
   catChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16 },
   catChipText: { fontSize: 12, fontWeight: '600' },
-  listContent: { paddingHorizontal: 12, paddingBottom: 32, gap: 8 },
+  listContent: { paddingBottom: 32 },
+  emptyBox: { padding: 32, alignItems: 'center' },
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderBottomWidth: 1,
+    marginBottom: 6,
+  },
+  sectionHeaderText: { fontSize: 13, fontWeight: '700', flex: 1, marginRight: 8 },
+  sectionHeaderRight: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  sectionCount: { fontSize: 12, fontWeight: '600', color: '#6B7280' },
   productCard: {
     flexDirection: 'row',
     alignItems: 'center',
+    marginHorizontal: 12,
+    marginBottom: 8,
     padding: 12,
     borderRadius: 10,
     borderWidth: 1,
@@ -295,6 +420,12 @@ const styles = StyleSheet.create({
   stockText: { fontSize: 12, fontWeight: '600' },
   priceCol: { alignItems: 'flex-end' },
   priceValue: { fontSize: 15, fontWeight: '700' },
+  basePriceStrike: {
+    fontSize: 11,
+    color: '#9CA3AF',
+    textDecorationLine: 'line-through',
+    marginTop: 2,
+  },
   discountBadge: {
     fontSize: 11,
     fontWeight: '700',

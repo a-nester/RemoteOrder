@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { API_URL } from '../constants/api';
 import { useAuthStore } from '../store/auth.store';
+import { useNetworkStore } from '../store/network.store';
 
 export const apiClient = axios.create({
   baseURL: API_URL,
@@ -19,8 +20,17 @@ apiClient.interceptors.request.use((config) => {
 });
 
 apiClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    useNetworkStore.getState().setOnline(true);
+    return response;
+  },
   (error) => {
+    if (error?.response) {
+      useNetworkStore.getState().setOnline(true);
+    } else {
+      useNetworkStore.getState().setOnline(false);
+    }
+
     const status = error?.response?.status;
     const msg = String(error?.response?.data?.error || '');
     if (

@@ -1,7 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from "zustand";
-import { Order, OrderItem } from "../models/Order";
+import { Order, OrderItem, OrderStatus } from "../models/Order";
 import { OrdersService } from "../services/orders.service";
+import { CrmOrderService } from "../services/crmOrder.service";
 import * as OrdersDb from "../db/ordersDb";
 import * as CounterpartiesDb from "../db/counterpartiesDb";
 import * as ProductsDb from "../db/productsDb";
@@ -13,8 +14,12 @@ interface OrdersState {
   archivedOrders: Order[];
   draft: Order | null;
   loading: boolean;
+  pendingCount: number;
+  isSyncingPending: boolean;
 
   loadAllOrders: () => Promise<void>;
+  refreshPendingCount: () => void;
+  syncPendingOrders: () => Promise<{ synced: number; failed: number }>;
 
   // Draft Actions
   initDraft: (counterparty: { id: string, name: string }, clientEmail?: string) => void;
@@ -25,11 +30,14 @@ interface OrdersState {
   updateDraftItem: (itemId: string, updates: Partial<OrderItem>) => void;
   removeDraftItem: (itemId: string) => void;
   updateDraftComment: (comment: string) => void;
+  updateDraftDate: (date: string) => void;
+  updateDraftStatus: (status: OrderStatus) => void;
   updateDraftCounterparty: (counterparty: { id: string, name: string }) => void;
 
   saveDraft: () => Promise<void>;
-  submitOrder: () => Promise<void>;
+  submitOrder: () => Promise<{ synced: boolean }>;
   discardDraft: () => void;
+  clearDraft: () => void;
   loadOrderForEditing: (order: Order) => void;
 
   // Archive
@@ -43,14 +51,97 @@ export const useOrdersStore = create<OrdersState>((set, get) => ({
   archivedOrders: [],
   draft: null,
   loading: false,
+  pendingCount: 0,
+  isSyncingPending: false,
+
+  refreshPendingCount: () => {
+    try {
+      const cnt = OrdersDb.getPendingOrdersCount();
+      set({ pendingCount: cnt });
+    } catch {}
+  },
+
+  syncPendingOrders: async () => {
+    if (get().isSyncingPending) {
+      return { synced: 0, failed: 0 };
+    }
+    const pending = OrdersDb.getPendingOrders();
+    if (pending.length === 0) {
+      set({ pendingCount: 0 });
+      return { synced: 0, failed: 0 };
+    }
+
+    set({ isSyncingPending: true, pendingCount: pending.length });
+    let synced = 0;
+    let failed = 0;
+
+    try {
+      for (const order of pending) {
+        try {
+          if (order.syncOperation === 'DELETE') {
+            await OrdersService.deleteOrder(order.id);
+            OrdersDb.hardDeleteOrder(order.id);
+          } else if (order.syncOperation === 'UPDATE') {
+            try {
+              const updated = await CrmOrderService.updateOrder(order.id, {
+                counterpartyId: order.counterpartyId,
+                status: order.status,
+                amount: order.amount,
+                total: order.amount,
+                date: order.date,
+                comment: order.comment || '',
+                isDeleted: !!order.isDeleted,
+                items: order.items || [],
+              });
+              OrdersDb.markOrderSynced(order.id, updated?.docNumber || null);
+            } catch (putErr: any) {
+              if (putErr?.response?.status === 404) {
+                const remote = await OrdersService.syncOrder(order, 'INSERT');
+                OrdersDb.markOrderSynced(order.id, remote?.docNumber || null);
+              } else {
+                throw putErr;
+              }
+            }
+          } else {
+            const remote = await OrdersService.syncOrder(order, 'INSERT');
+            OrdersDb.markOrderSynced(order.id, remote?.docNumber || null);
+          }
+          synced++;
+        } catch (err: any) {
+          failed++;
+          const msg = err?.message || 'Network error';
+          OrdersDb.markOrderSyncError(order.id, msg);
+          console.log(`[Outbox] Deferred order ${order.id}: ${msg}`);
+        }
+      }
+    } finally {
+      const orders = OrdersDb.getAllOrders();
+      const archivedOrders = OrdersDb.getArchivedOrders();
+      const pendingCount = OrdersDb.getPendingOrdersCount();
+      set({
+        orders,
+        archivedOrders,
+        pendingCount,
+        isSyncingPending: false,
+      });
+    }
+
+    return { synced, failed };
+  },
 
   loadAllOrders: async () => {
     set({ loading: true });
     try {
       let orders = OrdersDb.getAllOrders();
-      set({ orders, loading: false });
+      let pendingCount = OrdersDb.getPendingOrdersCount();
+      set({ orders, pendingCount, loading: false });
 
-      // SYNC PULL
+      // 1. Flush any locally queued offline orders BEFORE pulling remote changes
+      if (pendingCount > 0) {
+        await get().syncPendingOrders();
+      }
+
+      // 2. SYNC PULL
       let lastSync = 0;
       if (orders.length === 0) {
         lastSync = 0;
@@ -66,6 +157,7 @@ export const useOrdersStore = create<OrdersState>((set, get) => ({
         console.log(`[OrderStore] Saving ${remoteOrders.length} pulled orders...`);
 
         try {
+          const pendingIds = OrdersDb.getPendingOrderIds();
           // Load Maps for joins
           const counterparties = CounterpartiesDb.getAllCounterparties();
           const counterpartiesMap = new Map(counterparties.map(c => [c.id, c.name]));
@@ -74,20 +166,23 @@ export const useOrdersStore = create<OrdersState>((set, get) => ({
           const productsMap = new Map(products.map(p => [p.id, p]));
 
           remoteOrders.forEach((o: any) => {
+            // Never overwrite a locally modified order that hasn't finished syncing yet
+            if (pendingIds.has(o.id)) {
+              return;
+            }
+
             // Resolve Name
             let cName = o.counterpartyName;
             if (!cName && o.counterpartyId) {
               cName = counterpartiesMap.get(o.counterpartyId) || 'Unknown Client';
             }
 
-            const parsedOrder = {
+            const parsedOrder: Order = {
               ...o,
-              // Ensure date exists
               date: o.date ? new Date(o.date).toISOString() : (o.createdAt ? new Date(o.createdAt).toISOString() : new Date().toISOString()),
-              // Ensure counterpartyId exists
               counterpartyId: o.counterpartyId || 'unknown_id',
-              // Ensure counterpartyName exists
               counterpartyName: cName || 'Unknown',
+              docNumber: o.docNumber || undefined,
               items: (typeof o.items === 'string' ? JSON.parse(o.items) : (o.items || [])).map((i: any) => {
                 const pId = i.productId || i.id || 'unknown_product';
                 const product = productsMap.get(pId);
@@ -106,7 +201,10 @@ export const useOrdersStore = create<OrdersState>((set, get) => ({
               }),
               amount: Number(o.total || o.amount || 0),
               isDraft: 0,
-              isDeleted: o.isDeleted ? 1 : 0
+              isDeleted: o.isDeleted ? 1 : 0,
+              syncStatus: 'SYNCED',
+              syncOperation: null,
+              syncError: null,
             };
             OrdersDb.saveOrder(parsedOrder);
           });
@@ -116,7 +214,8 @@ export const useOrdersStore = create<OrdersState>((set, get) => ({
           // Reload from DB - BOTH active and archived
           orders = OrdersDb.getAllOrders();
           const archived = OrdersDb.getArchivedOrders();
-          set({ orders, archivedOrders: archived });
+          pendingCount = OrdersDb.getPendingOrdersCount();
+          set({ orders, archivedOrders: archived, pendingCount });
 
         } catch (e) {
           console.error("Error processing orders:", e);
@@ -161,20 +260,40 @@ export const useOrdersStore = create<OrdersState>((set, get) => ({
     const { draft } = get();
     if (!draft) return;
 
-    const newItem: OrderItem = {
-      id: getUUID(),
-      orderId: draft.id,
-      ...itemData,
-      total: itemData.quantity * itemData.price
-    };
-
     const currentItems = draft.items || [];
-    const updatedItems = [...currentItems, newItem];
-    const updatedAmount = updatedItems.reduce((sum, i) => sum + i.total, 0);
+    const existingIdx = currentItems.findIndex(
+      (i) => String(i.productId) === String(itemData.productId)
+    );
 
+    let updatedItems: OrderItem[];
+    if (existingIdx >= 0) {
+      updatedItems = currentItems.map((it, idx) => {
+        if (idx !== existingIdx) return it;
+        const newQty = Math.round((Number(it.quantity) + Number(itemData.quantity)) * 1000) / 1000;
+        const newPrice = Number(itemData.price);
+        return {
+          ...it,
+          quantity: newQty,
+          price: newPrice,
+          total: Math.round(newQty * newPrice * 100) / 100,
+        };
+      });
+    } else {
+      const newItem: OrderItem = {
+        id: getUUID(),
+        orderId: draft.id,
+        ...itemData,
+        total: Math.round(itemData.quantity * itemData.price * 100) / 100,
+      };
+      updatedItems = [...currentItems, newItem];
+    }
+
+    const updatedAmount = Math.round(updatedItems.reduce((sum, i) => sum + i.total, 0) * 100) / 100;
     const updatedDraft = { ...draft, items: updatedItems, amount: updatedAmount };
     set({ draft: updatedDraft });
-    OrdersDb.saveOrder(updatedDraft);
+    if (updatedDraft.isDraft === 1) {
+      OrdersDb.saveOrder(updatedDraft);
+    }
   },
 
   updateDraftItem: (itemId, updates) => {
@@ -185,20 +304,21 @@ export const useOrdersStore = create<OrdersState>((set, get) => ({
     const updatedItems = currentItems.map(item => {
       if (item.id === itemId) {
         const updatedItem = { ...item, ...updates };
-        // Recalculate total if quantity or price changed
         if (updates.quantity !== undefined || updates.price !== undefined) {
-          updatedItem.total = updatedItem.quantity * updatedItem.price;
+          updatedItem.total = Math.round(updatedItem.quantity * updatedItem.price * 100) / 100;
         }
         return updatedItem;
       }
       return item;
     });
 
-    const updatedAmount = updatedItems.reduce((sum, i) => sum + i.total, 0);
+    const updatedAmount = Math.round(updatedItems.reduce((sum, i) => sum + i.total, 0) * 100) / 100;
     const updatedDraft = { ...draft, items: updatedItems, amount: updatedAmount };
 
     set({ draft: updatedDraft });
-    OrdersDb.saveOrder(updatedDraft);
+    if (updatedDraft.isDraft === 1) {
+      OrdersDb.saveOrder(updatedDraft);
+    }
   },
 
   removeDraftItem: (itemId) => {
@@ -207,11 +327,13 @@ export const useOrdersStore = create<OrdersState>((set, get) => ({
 
     const currentItems = draft.items || [];
     const updatedItems = currentItems.filter(item => item.id !== itemId);
-    const updatedAmount = updatedItems.reduce((sum, i) => sum + i.total, 0);
+    const updatedAmount = Math.round(updatedItems.reduce((sum, i) => sum + i.total, 0) * 100) / 100;
 
     const updatedDraft = { ...draft, items: updatedItems, amount: updatedAmount };
     set({ draft: updatedDraft });
-    OrdersDb.saveOrder(updatedDraft);
+    if (updatedDraft.isDraft === 1) {
+      OrdersDb.saveOrder(updatedDraft);
+    }
   },
 
   updateDraftComment: (comment) => {
@@ -219,7 +341,29 @@ export const useOrdersStore = create<OrdersState>((set, get) => ({
     if (!draft) return;
     const updatedDraft = { ...draft, comment };
     set({ draft: updatedDraft });
-    OrdersDb.saveOrder(updatedDraft);
+    if (updatedDraft.isDraft === 1) {
+      OrdersDb.saveOrder(updatedDraft);
+    }
+  },
+
+  updateDraftDate: (date) => {
+    const { draft } = get();
+    if (!draft) return;
+    const updatedDraft = { ...draft, date };
+    set({ draft: updatedDraft });
+    if (updatedDraft.isDraft === 1) {
+      OrdersDb.saveOrder(updatedDraft);
+    }
+  },
+
+  updateDraftStatus: (status) => {
+    const { draft } = get();
+    if (!draft) return;
+    const updatedDraft = { ...draft, status };
+    set({ draft: updatedDraft });
+    if (updatedDraft.isDraft === 1) {
+      OrdersDb.saveOrder(updatedDraft);
+    }
   },
 
   updateDraftCounterparty: (counterparty) => {
@@ -233,7 +377,9 @@ export const useOrdersStore = create<OrdersState>((set, get) => ({
       counterpartyName: counterparty.name
     };
     set({ draft: updatedDraft });
-    OrdersDb.saveOrder(updatedDraft);
+    if (updatedDraft.isDraft === 1) {
+      OrdersDb.saveOrder(updatedDraft);
+    }
   },
 
   saveDraft: async () => {
@@ -245,101 +391,163 @@ export const useOrdersStore = create<OrdersState>((set, get) => ({
 
   submitOrder: async () => {
     const { draft } = get();
-    if (!draft) return;
+    if (!draft) return { synced: false };
 
     set({ loading: true });
+    let synced = false;
     try {
-      // 1. Mark as not draft
-      const finalOrder = { ...draft, isDraft: 0, status: 'NEW' as const };
+      const isExistingSyncedEdit =
+        draft.isDraft === 0 && draft.syncOperation !== 'INSERT';
+      const syncOp: 'INSERT' | 'UPDATE' = isExistingSyncedEdit ? 'UPDATE' : 'INSERT';
 
-      // 2. Save locally as final
+      // 1. Mark as final & queued for sync (Outbox)
+      const finalOrder: Order = {
+        ...draft,
+        isDraft: 0,
+        status: draft.status || 'NEW',
+        syncStatus: 'PENDING',
+        syncOperation: syncOp,
+        syncError: null,
+      };
+
+      // 2. Save locally first (guaranteed persistence even if offline)
       OrdersDb.saveOrder(finalOrder);
 
-      // 3. Try sending to API
+      // 3. Try immediate push to server
       try {
-        console.log(`[SubmitOrder] Attempting immediate sync for ${finalOrder.id}`);
-        await OrdersService.syncOrder(finalOrder, 'INSERT');
+        console.log(`[SubmitOrder] Attempting immediate ${syncOp} sync for ${finalOrder.id}`);
+        if (syncOp === 'UPDATE') {
+          try {
+            const updated = await CrmOrderService.updateOrder(finalOrder.id, {
+              counterpartyId: finalOrder.counterpartyId,
+              status: finalOrder.status,
+              amount: finalOrder.amount,
+              total: finalOrder.amount,
+              date: finalOrder.date,
+              comment: finalOrder.comment || '',
+              isDeleted: !!finalOrder.isDeleted,
+              items: finalOrder.items || [],
+            });
+            OrdersDb.markOrderSynced(finalOrder.id, updated?.docNumber || null);
+            synced = true;
+          } catch (putErr: any) {
+            if (putErr?.response?.status === 404) {
+              const remote = await OrdersService.syncOrder(finalOrder, 'INSERT');
+              OrdersDb.markOrderSynced(finalOrder.id, remote?.docNumber || null);
+              synced = true;
+            } else {
+              throw putErr;
+            }
+          }
+        } else {
+          const remote = await OrdersService.syncOrder(finalOrder, 'INSERT');
+          OrdersDb.markOrderSynced(finalOrder.id, remote?.docNumber || null);
+          synced = true;
+        }
         console.log(`[SubmitOrder] Immediate sync success`);
-      } catch (apiError) {
-        console.error("[SubmitOrder] API Sync failed (Offline?):", apiError);
+      } catch (apiError: any) {
+        const msg = apiError?.message || 'Offline';
+        OrdersDb.markOrderSyncError(finalOrder.id, msg);
+        console.log(`[SubmitOrder] Queued offline for ${finalOrder.id}: ${msg}`);
       }
 
-      set((state) => {
-        const existingIndex = state.orders.findIndex(o => o.id === finalOrder.id);
-        let newOrders;
-        if (existingIndex >= 0) {
-          newOrders = [...state.orders];
-          newOrders[existingIndex] = finalOrder;
-        } else {
-          newOrders = [finalOrder, ...state.orders];
-        }
-        return { draft: null, orders: newOrders, loading: false };
-      });
+      const orders = OrdersDb.getAllOrders();
+      const pendingCount = OrdersDb.getPendingOrdersCount();
+      set({ draft: null, orders, pendingCount, loading: false });
+      return { synced };
     } catch (e) {
       console.error("[SubmitOrder] Critical error:", e);
       set({ loading: false });
+      return { synced: false };
     }
   },
 
   discardDraft: () => {
     const { draft } = get();
     if (draft) {
-      OrdersDb.deleteOrder(draft.id);
+      if (draft.isDraft === 1) {
+        OrdersDb.deleteOrder(draft.id);
+      }
       set({ draft: null });
     }
   },
 
-  loadOrderForEditing: (order: Order) => {
-    // 1. Get Items
-    const items = OrdersDb.getOrderItems(order.id);
-
-    // 2. Set as Draft (keep existing isDraft status or set to 1 if we want to treat as draft?)
-    // For now, let's keep it as is, so it doesn't disappear from the list if it was 0.
-    // But we need to ensure UI knows we are editing.
-    set({ draft: { ...order, items } });
+  clearDraft: () => {
+    set({ draft: null });
   },
 
-  // ARCHIVE & DELETE
+  loadOrderForEditing: (order: Order) => {
+    // Prefer already-loaded items (e.g. from OrderDetailsScreen), fallback to SQLite items
+    const dbItems = OrdersDb.getOrderItems(order.id);
+    const items =
+      order.items && order.items.length > 0
+        ? order.items.map((it) => ({ ...it }))
+        : dbItems;
+
+    const existingLocal = OrdersDb.getOrderById(order.id);
+    set({
+      draft: {
+        ...order,
+        isDraft: 0,
+        syncStatus: existingLocal?.syncStatus || order.syncStatus || 'SYNCED',
+        syncOperation: existingLocal?.syncOperation || order.syncOperation || null,
+        items,
+      },
+    });
+  },
+
+  // ARCHIVE & DELETE (with offline outbox queueing)
   archiveOrder: async (id: string) => {
     const { orders } = get();
-    const order = orders.find(o => o.id === id);
+    const order = orders.find(o => o.id === id) || OrdersDb.getOrderById(id);
     if (order) {
-      // 1. Soft Delete Local
-      OrdersDb.deleteOrder(id);
+      // 1. Soft Delete Local & Queue for sync
+      OrdersDb.markOrderPendingArchive(id);
 
-      // 2. Update State
-      set({ orders: orders.filter(o => o.id !== id) });
+      // 2. Update UI State immediately
+      set({
+        orders: OrdersDb.getAllOrders(),
+        archivedOrders: OrdersDb.getArchivedOrders(),
+        pendingCount: OrdersDb.getPendingOrdersCount(),
+      });
 
-      // 3. Sync
+      // 3. Try immediate push
       try {
-        await OrdersService.syncOrder({ ...order, isDeleted: 1 }, 'UPDATE');
-      } catch (e) {
-        console.error("Archive sync failed:", e);
+        await OrdersService.syncOrder({ ...order, isDeleted: 1 }, 'INSERT');
+        OrdersDb.markOrderSynced(id);
+        set({
+          orders: OrdersDb.getAllOrders(),
+          archivedOrders: OrdersDb.getArchivedOrders(),
+          pendingCount: OrdersDb.getPendingOrdersCount(),
+        });
+      } catch (e: any) {
+        OrdersDb.markOrderSyncError(id, e?.message || 'Offline');
+        set({ pendingCount: OrdersDb.getPendingOrdersCount() });
+        console.log("Archive queued offline:", id);
       }
     }
   },
 
   deleteOrderPermanently: async (id: string) => {
-    // Role check handled in UI usually, but good to have here
-    const { user } = useAuthStore.getState(); // Assuming useAuthStore is available globally or imported
-    // Wait, useAuthStore is imported in Service. We need to import it here too? 
-    // It's not imported in this file top level. I need to verify imports.
-    // Let's skip strict role check here relying on Server/UI, or assume import works if I add it.
-    // I can't add imports easily with replace_file_content unless I replace top.
-    // UI will hide the button. Server overrides.
+    // 1. Queue for permanent delete locally (immediately hidden from archive UI)
+    OrdersDb.markOrderPendingHardDelete(id);
+    set({
+      archivedOrders: OrdersDb.getArchivedOrders(),
+      pendingCount: OrdersDb.getPendingOrdersCount(),
+    });
 
-    // 1. Hard Delete Local
-    OrdersDb.hardDeleteOrder(id);
-
-    // 2. Update State
-    const { archivedOrders } = get();
-    set({ archivedOrders: archivedOrders.filter((o: Order) => o.id !== id) });
-
-    // 3. Sync
+    // 2. Try immediate push
     try {
       await OrdersService.deleteOrder(id);
-    } catch (e) {
-      console.error("Hard delete sync failed:", e);
+      OrdersDb.hardDeleteOrder(id);
+      set({
+        archivedOrders: OrdersDb.getArchivedOrders(),
+        pendingCount: OrdersDb.getPendingOrdersCount(),
+      });
+    } catch (e: any) {
+      OrdersDb.markOrderSyncError(id, e?.message || 'Offline');
+      set({ pendingCount: OrdersDb.getPendingOrdersCount() });
+      console.log("Hard delete queued offline:", id);
     }
   },
 

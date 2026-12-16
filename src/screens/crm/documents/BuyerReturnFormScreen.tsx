@@ -137,15 +137,27 @@ export default function BuyerReturnFormScreen({ id, copyFromId, fromRealizationI
 
   const priceSlug = useMemo(() => {
     if (!selectedCp?.priceTypeId) return 'standard';
-    return priceTypes.find((p) => p.id === selectedCp.priceTypeId)?.slug || 'standard';
+    return (
+      priceTypes.find((p) => String(p.id) === String(selectedCp.priceTypeId))?.slug || 'standard'
+    );
   }, [selectedCp, priceTypes]);
 
   useEffect(() => {
-    if (!counterpartyId) return;
+    if (!counterpartyId) {
+      setDiscountsMap({});
+      return;
+    }
+    setDiscountsMap(ClientPriceDocumentsService.getCachedDiscountsMap(counterpartyId));
     ClientPriceDocumentsService.fetchActiveDiscounts(counterpartyId)
       .then((list) => {
         const m: Record<string, ActiveClientDiscount> = {};
-        (list || []).forEach((d) => (m[String(d.productId)] = d));
+        (list || []).forEach((d) => {
+          if (d.productId) {
+            const key = String(d.productId);
+            m[key] = d;
+            m[key.toLowerCase()] = d;
+          }
+        });
         setDiscountsMap(m);
       })
       .catch(() => {});

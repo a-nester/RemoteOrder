@@ -3,6 +3,16 @@ import { bulkUpsertProducts, getAllProducts, updateProductImage, getLastSyncTime
 import { ImageService } from "./image.service";
 
 import { API_URL, ADMIN_SECRET } from "../constants/api";
+import { useAuthStore } from "../store/auth.store";
+
+const getAuthHeaders = (extra: Record<string, string> = {}): Record<string, string> => {
+    const token = useAuthStore.getState().token;
+    return {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        "x-admin-secret": ADMIN_SECRET,
+        ...extra,
+    };
+};
 
 // Remove local redeclarations if they match the imported names, or mapping them
 // The existing code uses API_URL for products endpoint specifically?
@@ -23,9 +33,7 @@ export const ProductsService = {
             console.log(`Fetching products from: ${url}`);
 
             const response = await fetch(url, {
-                headers: {
-                    "x-admin-secret": ADMIN_SECRET
-                }
+                headers: getAuthHeaders(),
             });
             if (!response.ok) {
                 const text = await response.text();
@@ -43,17 +51,27 @@ export const ProductsService = {
                 return { products: [], timestamp: Date.now() };
             }
 
-            const products = items.map((item: any) => ({
-                id: item.id,
-                name: item.name,
-                prices: item.prices || { standard: parseFloat(item.price) || 0 },
-                unit: item.unit,
-                category: item.category,
-                photos: item.photos || [],
-                createdAt: new Date(item.createdAt).getTime(),
-                updatedAt: new Date(item.updatedAt).getTime(),
-                isDeleted: !!item.isDeleted,
-            }));
+            const products = items.map((item: any) => {
+                let parsedPrices = item.prices;
+                if (typeof parsedPrices === "string") {
+                    try {
+                        parsedPrices = JSON.parse(parsedPrices);
+                    } catch {
+                        parsedPrices = undefined;
+                    }
+                }
+                return {
+                    id: item.id,
+                    name: item.name,
+                    prices: parsedPrices || { standard: parseFloat(item.price) || 0 },
+                    unit: item.unit,
+                    category: item.category,
+                    photos: item.photos || [],
+                    createdAt: new Date(item.createdAt).getTime(),
+                    updatedAt: new Date(item.updatedAt).getTime(),
+                    isDeleted: !!item.isDeleted,
+                };
+            });
 
             return { products, timestamp };
         } catch (error) {
@@ -86,10 +104,9 @@ export const ProductsService = {
             const response = await fetch(ADMIN_PRODUCTS_URL, {
                 method: "POST",
                 body: formData,
-                headers: {
+                headers: getAuthHeaders({
                     "Content-Type": "multipart/form-data",
-                    "x-admin-secret": ADMIN_SECRET,
-                },
+                }),
             });
             // ...
             if (!response.ok) {
@@ -125,9 +142,7 @@ export const ProductsService = {
             const response = await fetch(`${ADMIN_PRODUCTS_URL}/${product.id}`, {
                 method: "PUT",
                 body: formData,
-                headers: {
-                    "x-admin-secret": ADMIN_SECRET,
-                },
+                headers: getAuthHeaders(),
             });
             // ...
             if (!response.ok) {
@@ -152,9 +167,7 @@ export const ProductsService = {
         try {
             const response = await fetch(`${ADMIN_PRODUCTS_URL}/${id}`, {
                 method: "DELETE",
-                headers: {
-                    "x-admin-secret": ADMIN_SECRET,
-                },
+                headers: getAuthHeaders(),
             });
             // ...
             if (!response.ok) {
@@ -259,10 +272,9 @@ export const ProductsService = {
             // UPDATED: Use ADMIN_BASE_URL (api/admin) + /prices/set
             const response = await fetch(`${ADMIN_BASE_URL}/prices/set`, {
                 method: "POST",
-                headers: {
+                headers: getAuthHeaders({
                     "Content-Type": "application/json",
-                    "x-admin-secret": ADMIN_SECRET,
-                },
+                }),
                 body: JSON.stringify({
                     productId,
                     price,
@@ -290,9 +302,7 @@ export const ProductsService = {
             // UPDATED: Use ADMIN_BASE_URL (api/admin) + /prices/history
             const response = await fetch(`${ADMIN_BASE_URL}/prices/history/${productId}`, {
                 method: "GET",
-                headers: {
-                    "x-admin-secret": ADMIN_SECRET,
-                }
+                headers: getAuthHeaders(),
             });
 
             if (!response.ok) {

@@ -2,8 +2,18 @@ import { PriceType } from "../types/priceType";
 import { bulkUpsertPriceTypes, getAllPriceTypes, deletePriceType as deleteLocalPriceType } from "../db/productsDb";
 
 import { API_URL, ADMIN_SECRET } from "../constants/api";
+import { useAuthStore } from "../store/auth.store";
 
 const ADMIN_API_URL = `${API_URL}/admin`;
+
+const getAuthHeaders = (extra: Record<string, string> = {}): Record<string, string> => {
+    const token = useAuthStore.getState().token;
+    return {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        "x-admin-secret": ADMIN_SECRET,
+        ...extra,
+    };
+};
 
 export const PriceTypesService = {
     /**
@@ -14,9 +24,7 @@ export const PriceTypesService = {
             const url = `${ADMIN_API_URL}/price-types`;
             console.log(`Fetching price types from: ${url}`);
             const response = await fetch(url, {
-                headers: {
-                    "x-admin-secret": ADMIN_SECRET
-                }
+                headers: getAuthHeaders(),
             });
 
             if (!response.ok) {
@@ -30,9 +38,9 @@ export const PriceTypesService = {
             const items = Array.isArray(data) ? data : [];
             return items.map((item: any) => ({
                 ...item,
-                prices: item.prices ? JSON.parse(item.prices) : undefined, // parsing prices if needed, though they are on products not types usually.
+                id: String(item.id),
                 // API returns 'deleted', local uses 'isDeleted'
-                isDeleted: item.deleted !== undefined ? item.deleted : (!!item.isDeleted)
+                isDeleted: item.deleted !== undefined ? !!item.deleted : !!item.isDeleted,
             }));
         } catch (error) {
             console.error("Error fetching price types:", error);
@@ -67,10 +75,7 @@ export const PriceTypesService = {
     async createPriceType(name: string, slug: string): Promise<void> {
         const response = await fetch(`${ADMIN_API_URL}/price-types`, {
             method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                "x-admin-secret": ADMIN_SECRET
-            },
+            headers: getAuthHeaders({ "Content-Type": "application/json" }),
             body: JSON.stringify({ name, slug })
         });
 
@@ -86,10 +91,7 @@ export const PriceTypesService = {
     async updatePriceType(id: string, name: string, slug: string): Promise<void> {
         const response = await fetch(`${ADMIN_API_URL}/price-types/${id}`, {
             method: "PUT",
-            headers: {
-                "Content-Type": "application/json",
-                "x-admin-secret": ADMIN_SECRET
-            },
+            headers: getAuthHeaders({ "Content-Type": "application/json" }),
             body: JSON.stringify({ name, slug })
         });
 
@@ -105,9 +107,7 @@ export const PriceTypesService = {
     async deletePriceType(id: string): Promise<void> {
         const response = await fetch(`${ADMIN_API_URL}/price-types/${id}`, {
             method: "DELETE",
-            headers: {
-                "x-admin-secret": ADMIN_SECRET
-            }
+            headers: getAuthHeaders(),
         });
 
         if (!response.ok) {

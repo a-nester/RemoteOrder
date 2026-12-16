@@ -140,25 +140,30 @@ export default function RealizationFormScreen({ id, copyFromId }: Props) {
 
   const priceSlug = useMemo(() => {
     if (!selectedCp?.priceTypeId) return 'standard';
-    const pt = priceTypes.find((p) => p.id === selectedCp.priceTypeId);
+    const pt = priceTypes.find((p) => String(p.id) === String(selectedCp.priceTypeId));
     return pt?.slug || 'standard';
   }, [selectedCp, priceTypes]);
 
-  // Load client discounts when counterparty changes
+  // Load client discounts when counterparty changes (SQLite first, then live refresh)
   useEffect(() => {
     if (!counterpartyId) {
       setDiscountsMap({});
       return;
     }
+    setDiscountsMap(ClientPriceDocumentsService.getCachedDiscountsMap(counterpartyId));
     ClientPriceDocumentsService.fetchActiveDiscounts(counterpartyId)
       .then((list) => {
         const map: Record<string, ActiveClientDiscount> = {};
         (list || []).forEach((d) => {
-          map[String(d.productId)] = d;
+          if (d.productId) {
+            const key = String(d.productId);
+            map[key] = d;
+            map[key.toLowerCase()] = d;
+          }
         });
         setDiscountsMap(map);
       })
-      .catch(() => setDiscountsMap({}));
+      .catch(() => {});
   }, [counterpartyId]);
 
   // Load stock map for warehouse

@@ -2,31 +2,82 @@ import { apiClient } from './api.client';
 import { useAuthStore } from '../store/auth.store';
 import { Organization } from '../types/organization';
 import { Warehouse } from '../types/warehouse';
+import {
+  normalizeAllowedCategories,
+  setCachedAllowedCategories,
+  loadCachedAllowedCategories,
+  getActiveOrgIdSync,
+  setActiveOrgIdSync,
+} from '../utils/categories.utils';
+
+function normalizeOrg(org: Organization): Organization {
+  if (!org) return org;
+  return {
+    ...org,
+    categories: normalizeAllowedCategories(org.categories) ?? undefined,
+  };
+}
 
 export const OrganizationService = {
   getOrganization: async (): Promise<Organization> => {
     const response = await apiClient.get<Organization>('/organization');
-    return response.data;
+    const org = normalizeOrg(response.data);
+    if (org?.id) {
+      setActiveOrgIdSync(org.id);
+    }
+    const normalized = normalizeAllowedCategories(response.data?.categories);
+    await setCachedAllowedCategories(normalized);
+    return org;
+  },
+
+  getAllowedCategories: async (): Promise<string[] | null> => {
+    try {
+      const response = await apiClient.get<Organization>('/organization');
+      if (response.data?.id) {
+        setActiveOrgIdSync(response.data.id);
+      }
+      const normalized = normalizeAllowedCategories(response.data?.categories);
+      await setCachedAllowedCategories(normalized);
+      return normalized;
+    } catch {
+      const cached = await loadCachedAllowedCategories();
+      return cached !== undefined ? cached : null;
+    }
   },
 
   getAllOrganizations: async (): Promise<Organization[]> => {
     const response = await apiClient.get<Organization[]>('/organization/all');
-    return response.data;
+    return (response.data || []).map(normalizeOrg);
   },
 
   createOrganization: async (data: Partial<Organization>): Promise<Organization> => {
     const response = await apiClient.post<Organization>('/organization', data);
-    return response.data;
+    return normalizeOrg(response.data);
   },
 
   updateOrganization: async (data: Partial<Organization>): Promise<Organization> => {
     const response = await apiClient.put<Organization>('/organization', data);
-    return response.data;
+    const updated = normalizeOrg(response.data);
+    const activeId = getActiveOrgIdSync();
+    if (
+      data.categories !== undefined &&
+      (updated?.isDefault || !activeId || updated?.id === activeId)
+    ) {
+      if (updated?.id) setActiveOrgIdSync(updated.id);
+      await setCachedAllowedCategories(normalizeAllowedCategories(response.data?.categories));
+    }
+    return updated;
   },
 
   setDefaultOrganization: async (id: string): Promise<Organization[]> => {
     const response = await apiClient.put<Organization[]>(`/organization/set-default/${id}`, {});
-    return response.data;
+    const list = (response.data || []).map(normalizeOrg);
+    const newDefault = list.find((o) => o.id === id) || list.find((o) => o.isDefault);
+    if (newDefault) {
+      setActiveOrgIdSync(newDefault.id);
+      await setCachedAllowedCategories(normalizeAllowedCategories(newDefault.categories));
+    }
+    return list;
   },
 
   getWarehouses: async (): Promise<Warehouse[]> => {

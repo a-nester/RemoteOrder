@@ -8,6 +8,9 @@ import { CrmOrderService } from '../../../services/crmOrder.service';
 import { RealizationService } from '../../../services/realization.service';
 import { getErrorMessage } from '../../../services/api.client';
 import { Order, OrderStatus } from '../../../models/Order';
+import * as OrdersDb from '../../../db/ordersDb';
+import { useOrdersStore } from '../../../store/orders.store';
+import OrderCreateScreen from '../../orders/OrderCreateScreen';
 import { formatDateTime, formatMoney } from '../../../utils/price.utils';
 import { ScreenHeader } from '../../../components/crm/ScreenHeader';
 import { StatusBadge } from '../../../components/crm/StatusBadge';
@@ -21,18 +24,39 @@ export default function OrderDetailsScreen({ orderId }: { orderId: string }) {
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
 
   const loadOrder = useCallback(async () => {
     setLoading(true);
     try {
+      const local = OrdersDb.getOrderById(orderId);
+      if (local) {
+        setOrder(local);
+      }
+      // If locally modified offline (PENDING), keep local version as source of truth until synced
+      if (local?.syncStatus === 'PENDING') {
+        setLoading(false);
+        return;
+      }
       const data = await CrmOrderService.getOrder(orderId);
       setOrder(data);
     } catch (err) {
-      Alert.alert('Помилка', getErrorMessage(err, 'Не вдалося завантажити замовлення'));
+      const local = OrdersDb.getOrderById(orderId);
+      if (local) {
+        setOrder(local);
+      } else {
+        Alert.alert('Помилка', getErrorMessage(err, 'Не вдалося завантажити замовлення'));
+      }
     } finally {
       setLoading(false);
     }
   }, [orderId]);
+
+  const handleOpenEdit = () => {
+    if (!order) return;
+    useOrdersStore.getState().loadOrderForEditing(order);
+    setIsEditing(true);
+  };
 
   useEffect(() => {
     loadOrder();
@@ -95,12 +119,33 @@ export default function OrderDetailsScreen({ orderId }: { orderId: string }) {
     );
   }
 
+  if (isEditing) {
+    return (
+      <OrderCreateScreen
+        onBack={() => {
+          useOrdersStore.getState().clearDraft();
+          setIsEditing(false);
+        }}
+        onSaveSuccess={() => {
+          setIsEditing(false);
+          loadOrder();
+          useOrdersStore.getState().loadAllOrders();
+        }}
+      />
+    );
+  }
+
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       <ScreenHeader
         title={`Замовлення ${order.docNumber || '#' + order.id.slice(0, 8)}`}
         subtitle={formatDateTime(order.date)}
         onBack={nav.pop}
+        actions={
+          !order.isDeleted
+            ? [{ icon: 'create-outline', onPress: handleOpenEdit }]
+            : undefined
+        }
       />
 
       <ScrollView contentContainerStyle={styles.content}>
@@ -165,18 +210,32 @@ export default function OrderDetailsScreen({ orderId }: { orderId: string }) {
         ))}
       </ScrollView>
 
-      {hasUserAccess(user, 'documents', 'realizations') && !order.isDeleted && (
+      {!order.isDeleted && (
         <View style={[styles.footer, { backgroundColor: colors.card, borderTopColor: colors.border }]}>
-          <TouchableOpacity
-            style={[styles.createRealBtn, { backgroundColor: '#059669' }]}
-            disabled={busy}
-            onPress={handleCreateRealization}
-          >
-            <Ionicons name="receipt-outline" size={18} color="#FFF" />
-            <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 15 }}>
-              {busy ? 'Обробка...' : 'Створити реалізацію з замовлення'}
-            </Text>
-          </TouchableOpacity>
+          <View style={styles.footerRow}>
+            <TouchableOpacity
+              style={[styles.editOrderBtn, { backgroundColor: colors.primary }]}
+              disabled={busy}
+              onPress={handleOpenEdit}
+            >
+              <Ionicons name="create-outline" size={18} color="#FFF" />
+              <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 14 }}>
+                Редагувати
+              </Text>
+            </TouchableOpacity>
+            {hasUserAccess(user, 'documents', 'realizations') && (
+              <TouchableOpacity
+                style={[styles.createRealBtn, { backgroundColor: '#059669', flex: 1.3 }]}
+                disabled={busy}
+                onPress={handleCreateRealization}
+              >
+                <Ionicons name="receipt-outline" size={18} color="#FFF" />
+                <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 14 }}>
+                  {busy ? 'Обробка...' : 'Реалізація'}
+                </Text>
+              </TouchableOpacity>
+            )}
+          </View>
         </View>
       )}
     </View>
@@ -220,6 +279,19 @@ const styles = StyleSheet.create({
     padding: 12,
     paddingBottom: 22,
     borderTopWidth: 1,
+  },
+  footerRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  editOrderBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 13,
+    borderRadius: 10,
   },
   createRealBtn: {
     flexDirection: 'row',

@@ -1,4 +1,14 @@
 import { API_URL, ADMIN_SECRET } from "../constants/api";
+import { useAuthStore } from "../store/auth.store";
+
+const getAuthHeaders = (extra: Record<string, string> = {}): Record<string, string> => {
+    const token = useAuthStore.getState().token;
+    return {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        "x-admin-secret": ADMIN_SECRET,
+        ...extra,
+    };
+};
 
 export interface PriceDocumentItem {
     id?: string;
@@ -28,7 +38,7 @@ export interface PriceDocument {
 export class PriceDocumentsService {
     static async getDocuments(): Promise<PriceDocument[]> {
         const response = await fetch(`${API_URL}/price-documents`, {
-            headers: { "x-admin-secret": ADMIN_SECRET }
+            headers: getAuthHeaders(),
         });
         if (!response.ok) throw new Error("Failed to fetch documents");
         return response.json();
@@ -36,7 +46,7 @@ export class PriceDocumentsService {
 
     static async getDocument(id: string): Promise<PriceDocument> {
         const response = await fetch(`${API_URL}/price-documents/${id}`, {
-            headers: { "x-admin-secret": ADMIN_SECRET }
+            headers: getAuthHeaders(),
         });
         if (!response.ok) throw new Error("Failed to fetch document");
         return response.json();
@@ -45,10 +55,7 @@ export class PriceDocumentsService {
     static async createDocument(data: Partial<PriceDocument>): Promise<PriceDocument> {
         const response = await fetch(`${API_URL}/price-documents`, {
             method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                "x-admin-secret": ADMIN_SECRET
-            },
+            headers: getAuthHeaders({ "Content-Type": "application/json" }),
             body: JSON.stringify(data),
         });
         if (!response.ok) throw new Error("Failed to create document");
@@ -58,10 +65,7 @@ export class PriceDocumentsService {
     static async updateDocument(id: string, data: Partial<PriceDocument>): Promise<PriceDocument> {
         const response = await fetch(`${API_URL}/price-documents/${id}`, {
             method: "PUT",
-            headers: {
-                "Content-Type": "application/json",
-                "x-admin-secret": ADMIN_SECRET
-            },
+            headers: getAuthHeaders({ "Content-Type": "application/json" }),
             body: JSON.stringify(data),
         });
         if (!response.ok) throw new Error("Failed to update document");
@@ -71,10 +75,7 @@ export class PriceDocumentsService {
     static async updateDocumentItems(id: string, items: { productId: string; price: number }[]): Promise<void> {
         const response = await fetch(`${API_URL}/price-documents/${id}/items`, {
             method: "PUT",
-            headers: {
-                "Content-Type": "application/json",
-                "x-admin-secret": ADMIN_SECRET
-            },
+            headers: getAuthHeaders({ "Content-Type": "application/json" }),
             body: JSON.stringify({ items }),
         });
         if (!response.ok) throw new Error("Failed to update items");
@@ -83,7 +84,7 @@ export class PriceDocumentsService {
     static async applyDocument(id: string): Promise<void> {
         const response = await fetch(`${API_URL}/price-documents/${id}/apply`, {
             method: "POST",
-            headers: { "x-admin-secret": ADMIN_SECRET }
+            headers: getAuthHeaders(),
         });
         if (!response.ok) throw new Error("Failed to apply document");
     }

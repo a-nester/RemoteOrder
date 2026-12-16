@@ -9,19 +9,15 @@ import { ThemeProvider } from "./src/context/ThemeContext";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
 export default function App() {
-  const syncProducts = useProductsStore((state) => state.sync);
   const loadProducts = useProductsStore((state) => state.loadProducts);
 
   useEffect(() => {
     // 1. Initialize DB (All Tables)
     initDB();
 
-    // 2. Load cached data
+    // 2. Load cached local data immediately (authenticated server sync runs in useOfflineSyncManager)
     loadProducts();
-
-    // 3. Try to sync with server
-    syncProducts();
-  }, []);
+  }, [loadProducts]);
 
   return (
     <ThemeProvider>
