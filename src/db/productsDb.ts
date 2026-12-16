@@ -154,12 +154,20 @@ export function setLastSyncTime(timestamp: number) {
 export function initPriceTypesTable() {
     db.execSync(CREATE_PRICE_TYPES_TABLE);
 
-    // Check for isDeleted column
+    // Additive migrations for existing installations
     const columns = db.getAllSync("PRAGMA table_info(price_types)") as any[];
     const hasIsDeleted = columns.some(c => c.name === 'isDeleted');
+    const hasIsVat = columns.some(c => c.name === 'isVat');
+    const hasVatConvertedAt = columns.some(c => c.name === 'vatConvertedAt');
 
     if (!hasIsDeleted) {
         db.execSync("ALTER TABLE price_types ADD COLUMN isDeleted INTEGER DEFAULT 0");
+    }
+    if (!hasIsVat) {
+        db.execSync("ALTER TABLE price_types ADD COLUMN isVat INTEGER DEFAULT 0");
+    }
+    if (!hasVatConvertedAt) {
+        db.execSync("ALTER TABLE price_types ADD COLUMN vatConvertedAt TEXT");
     }
 }
 
@@ -171,18 +179,22 @@ export function getAllPriceTypes(includeDeleted = false): PriceType[] {
     const rows = db.getAllSync<any>(query);
     return rows.map(row => ({
         ...row,
+        isVat: !!row.isVat,
+        vatConvertedAt: row.vatConvertedAt || null,
         isDeleted: !!row.isDeleted
     }));
 }
 
 export function upsertPriceType(priceType: PriceType) {
     db.runSync(
-        `INSERT OR REPLACE INTO price_types (id, name, slug, createdAt, updatedAt, isDeleted)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO price_types (id, name, slug, isVat, vatConvertedAt, createdAt, updatedAt, isDeleted)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         [
             priceType.id,
             priceType.name,
             priceType.slug,
+            priceType.isVat ? 1 : 0,
+            priceType.vatConvertedAt || null,
             priceType.createdAt || Date.now(),
             priceType.updatedAt || Date.now(),
             priceType.isDeleted ? 1 : 0

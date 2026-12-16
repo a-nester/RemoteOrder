@@ -29,6 +29,11 @@ import {
   formatMoney,
   toIsoDate,
 } from '../../../utils/price.utils';
+import {
+  calculateVatDocumentTotals,
+  priceNoVatToWithVat,
+  round2,
+} from '../../../utils/vat.utils';
 import { ScreenHeader } from '../../../components/crm/ScreenHeader';
 import { SelectField, LoadingState } from '../../../components/crm/CrmUI';
 import { PickerModal } from '../../../components/crm/PickerModal';
@@ -70,6 +75,7 @@ export default function RealizationFormScreen({ id, copyFromId }: Props) {
   const [counterpartyId, setCounterpartyId] = useState('');
   const [warehouseId, setWarehouseId] = useState('');
   const [salesType, setSalesType] = useState('Готівковий');
+  const [priceIncludesVat, setPriceIncludesVat] = useState(true);
   const [comment, setComment] = useState('');
   const [items, setItems] = useState<LineItem[]>([]);
 
@@ -101,17 +107,28 @@ export default function RealizationFormScreen({ id, copyFromId }: Props) {
           setCounterpartyId(doc.counterpartyId || '');
           setWarehouseId(doc.warehouseId || whs[0]?.id || '');
           setSalesType(doc.salesType || 'Готівковий');
+          const docPriceIncludesVat = doc.priceIncludesVat !== false;
+          setPriceIncludesVat(docPriceIncludesVat);
           setComment(copyFromId ? '' : doc.comment || '');
           setDate(copyFromId ? toIsoDate() : (doc.date ? doc.date.slice(0, 10) : toIsoDate()));
           setItems(
-            (doc.items || []).map((it) => ({
-              productId: it.productId,
-              productName: it.productName || it.productId,
-              unit: it.unit || 'шт',
-              quantity: Number(it.quantity || 0),
-              price: Number(it.price || 0),
-              total: Number(it.total || 0),
-            }))
+            (doc.items || []).map((it) => {
+              const qty = Number(it.quantity || 0);
+              const price = !docPriceIncludesVat
+                ? Number(it.priceNoVat ?? it.price ?? 0)
+                : Number(it.price || 0);
+              const total = !docPriceIncludesVat
+                ? Number(it.totalNoVat ?? round2(qty * price))
+                : Number(it.total || 0);
+              return {
+                productId: it.productId,
+                productName: it.productName || it.productId,
+                unit: it.unit || 'шт',
+                quantity: qty,
+                price,
+                total,
+              };
+            })
           );
         } else if (whs.length > 0) {
           setWarehouseId(whs[0].id);
@@ -138,11 +155,14 @@ export default function RealizationFormScreen({ id, copyFromId }: Props) {
     [warehouses, warehouseId]
   );
 
-  const priceSlug = useMemo(() => {
-    if (!selectedCp?.priceTypeId) return 'standard';
-    const pt = priceTypes.find((p) => String(p.id) === String(selectedCp.priceTypeId));
-    return pt?.slug || 'standard';
+  const selectedPriceType = useMemo(() => {
+    if (!selectedCp?.priceTypeId) return undefined;
+    return priceTypes.find((p) => String(p.id) === String(selectedCp.priceTypeId));
   }, [selectedCp, priceTypes]);
+
+  const priceSlug = useMemo(() => {
+    return selectedPriceType?.slug || 'standard';
+  }, [selectedPriceType]);
 
   // Load client discounts when counterparty changes (SQLite first, then live refresh)
   useEffect(() => {
@@ -186,10 +206,16 @@ export default function RealizationFormScreen({ id, copyFromId }: Props) {
     if (cp) {
       if (cp.defaultSalesType) setSalesType(cp.defaultSalesType);
       if (cp.warehouseId) setWarehouseId(cp.warehouseId);
+      const pt = cp.priceTypeId
+        ? priceTypes.find((p) => String(p.id) === String(cp.priceTypeId))
+        : undefined;
+      setPriceIncludesVat(!pt?.isVat);
     }
   };
 
   const recalculatePrices = () => {
+    const nextPriceIncludesVat = !selectedPriceType?.isVat;
+    setPriceIncludesVat(nextPriceIncludesVat);
     if (items.length === 0) return;
     setItems((prev) =>
       prev.map((it) => {
@@ -199,7 +225,7 @@ export default function RealizationFormScreen({ id, copyFromId }: Props) {
         return {
           ...it,
           price: eff.price,
-          total: Math.round(it.quantity * eff.price * 100) / 100,
+          total: round2(it.quantity * eff.price),
           isPriceMissing: eff.isPriceMissing,
         };
       })
@@ -257,9 +283,19 @@ export default function RealizationFormScreen({ id, copyFromId }: Props) {
     setItems((prev) => prev.filter((_, idx) => idx !== index));
   };
 
+  const isNetVatMode = !priceIncludesVat;
+
+  const vatTotals = useMemo(
+    () => (isNetVatMode ? calculateVatDocumentTotals(items) : null),
+    [isNetVatMode, items]
+  );
+
   const totalAmount = useMemo(
-    () => items.reduce((sum, it) => sum + Number(it.total || 0), 0),
-    [items]
+    () =>
+      isNetVatMode && vatTotals
+        ? vatTotals.totalWithVat
+        : round2(items.reduce((sum, it) => sum + Number(it.total || 0), 0)),
+    [isNetVatMode, vatTotals, items]
   );
 
   const handleSave = async (andPost: boolean) => {
@@ -279,20 +315,33 @@ export default function RealizationFormScreen({ id, copyFromId }: Props) {
     const doSubmit = async () => {
       setSaving(true);
       try {
+        const payloadItems =
+          isNetVatMode && vatTotals
+            ? vatTotals.items.map((it) => ({
+                productId: it.productId,
+                quantity: it.quantity,
+                price: it.priceNoVat,
+                priceNoVat: it.priceNoVat,
+                totalNoVat: it.totalNoVat,
+                total: it.totalWithVat,
+              }))
+            : items.map((it) => ({
+                productId: it.productId,
+                quantity: it.quantity,
+                price: it.price,
+                total: it.total,
+              }));
+
         const payload: any = {
           date: date ? new Date(date).toISOString() : new Date().toISOString(),
           counterpartyId,
           warehouseId,
           salesType,
+          priceIncludesVat,
           comment,
           currency: 'UAH',
           amount: totalAmount,
-          items: items.map((it) => ({
-            productId: it.productId,
-            quantity: it.quantity,
-            price: it.price,
-            total: it.total,
-          })),
+          items: payloadItems,
         };
 
         let docId = id;
@@ -514,7 +563,9 @@ export default function RealizationFormScreen({ id, copyFromId }: Props) {
                   />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.miniLabel}>Ціна (₴)</Text>
+                  <Text style={styles.miniLabel}>
+                    {isNetVatMode ? 'Ціна без ПДВ (₴)' : 'Ціна (₴)'}
+                  </Text>
                   <TextInput
                     value={String(it.price)}
                     onChangeText={(v) => updateItemField(idx, 'price', v)}
@@ -528,9 +579,14 @@ export default function RealizationFormScreen({ id, copyFromId }: Props) {
                       },
                     ]}
                   />
+                  {isNetVatMode && (
+                    <Text style={styles.vatHelperText}>
+                      з ПДВ: {formatMoney(priceNoVatToWithVat(it.price))}
+                    </Text>
+                  )}
                 </View>
                 <View style={{ alignItems: 'flex-end', justifyContent: 'flex-end', minWidth: 80 }}>
-                  <Text style={styles.miniLabel}>Сума</Text>
+                  <Text style={styles.miniLabel}>{isNetVatMode ? 'Сума без ПДВ' : 'Сума'}</Text>
                   <Text style={[styles.itemTotalText, { color: colors.primary }]}>
                     {formatMoney(it.total)}
                   </Text>
@@ -538,6 +594,29 @@ export default function RealizationFormScreen({ id, copyFromId }: Props) {
               </View>
             </View>
           ))
+        )}
+
+        {isNetVatMode && vatTotals && items.length > 0 && (
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, gap: 6 }]}>
+            <View style={styles.vatSummaryRow}>
+              <Text style={styles.vatSummaryLabel}>Разом без ПДВ</Text>
+              <Text style={[styles.vatSummaryVal, { color: colors.text }]}>
+                {formatMoney(vatTotals.totalWithoutVat)}
+              </Text>
+            </View>
+            <View style={styles.vatSummaryRow}>
+              <Text style={styles.vatSummaryLabel}>ПДВ (20%)</Text>
+              <Text style={[styles.vatSummaryVal, { color: colors.text }]}>
+                {formatMoney(vatTotals.vatAmount)}
+              </Text>
+            </View>
+            <View style={[styles.vatSummaryRow, styles.vatSummaryTotalRow, { borderTopColor: colors.border }]}>
+              <Text style={[styles.vatSummaryTotalLabel, { color: colors.text }]}>Всього з ПДВ</Text>
+              <Text style={[styles.vatSummaryTotalVal, { color: colors.primary }]}>
+                {formatMoney(vatTotals.totalWithVat)}
+              </Text>
+            </View>
+          </View>
         )}
       </ScrollView>
 
@@ -601,6 +680,7 @@ export default function RealizationFormScreen({ id, copyFromId }: Props) {
         visible={prodModal}
         products={products}
         priceSlug={priceSlug}
+        isNetVatMode={isNetVatMode}
         discountsMap={discountsMap}
         stockMap={stockMap}
         onAddProduct={handleAddProduct}
@@ -671,6 +751,21 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   itemTotalText: { fontSize: 15, fontWeight: '800', paddingVertical: 6 },
+  vatHelperText: { fontSize: 11, color: '#6B7280', marginTop: 3 },
+  vatSummaryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  vatSummaryLabel: { fontSize: 13, color: '#6B7280', fontWeight: '600' },
+  vatSummaryVal: { fontSize: 14, fontWeight: '700' },
+  vatSummaryTotalRow: {
+    paddingTop: 8,
+    marginTop: 2,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  vatSummaryTotalLabel: { fontSize: 15, fontWeight: '700' },
+  vatSummaryTotalVal: { fontSize: 18, fontWeight: '800' },
   footerBar: {
     position: 'absolute',
     left: 0,

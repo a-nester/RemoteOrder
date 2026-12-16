@@ -12,6 +12,11 @@ import * as OrdersDb from '../../../db/ordersDb';
 import { useOrdersStore } from '../../../store/orders.store';
 import OrderCreateScreen from '../../orders/OrderCreateScreen';
 import { formatDateTime, formatMoney } from '../../../utils/price.utils';
+import {
+  calculateVatDocumentTotals,
+  priceNoVatToWithVat,
+  round2,
+} from '../../../utils/vat.utils';
 import { ScreenHeader } from '../../../components/crm/ScreenHeader';
 import { StatusBadge } from '../../../components/crm/StatusBadge';
 import { LoadingState, EmptyState } from '../../../components/crm/CrmUI';
@@ -135,6 +140,9 @@ export default function OrderDetailsScreen({ orderId }: { orderId: string }) {
     );
   }
 
+  const isNetVatMode = order.priceIncludesVat === false;
+  const vatTotals = isNetVatMode ? calculateVatDocumentTotals(order.items || []) : null;
+
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       <ScreenHeader
@@ -163,7 +171,10 @@ export default function OrderDetailsScreen({ orderId }: { orderId: string }) {
           <View style={[styles.statusRow, { borderTopColor: colors.border }]}>
             {(['NEW', 'ACCEPTED', 'COMPLETED'] as OrderStatus[]).map((st) => {
               const active = order.status === st;
-              return (
+              const isNetVatMode = order.priceIncludesVat === false;
+  const vatTotals = isNetVatMode ? calculateVatDocumentTotals(order.items || []) : null;
+
+  return (
                 <TouchableOpacity
                   key={st}
                   disabled={busy}
@@ -182,32 +193,76 @@ export default function OrderDetailsScreen({ orderId }: { orderId: string }) {
           </View>
 
           <View style={[styles.totalRow, { borderTopColor: colors.border }]}>
-            <Text style={styles.label}>Сума замовлення</Text>
-            <Text style={[styles.totalVal, { color: colors.primary }]}>
-              {formatMoney(order.amount)}
-            </Text>
+            {isNetVatMode && vatTotals ? (
+              <View style={{ gap: 4 }}>
+                <View style={styles.vatSummaryRow}>
+                  <Text style={styles.vatSummaryLabel}>Разом без ПДВ</Text>
+                  <Text style={[styles.vatSummaryVal, { color: colors.text }]}>
+                    {formatMoney(vatTotals.totalWithoutVat)}
+                  </Text>
+                </View>
+                <View style={styles.vatSummaryRow}>
+                  <Text style={styles.vatSummaryLabel}>ПДВ (20%)</Text>
+                  <Text style={[styles.vatSummaryVal, { color: colors.text }]}>
+                    {formatMoney(vatTotals.vatAmount)}
+                  </Text>
+                </View>
+                <View style={[styles.vatSummaryRow, { marginTop: 4 }]}>
+                  <Text style={[styles.label, { marginTop: 0 }]}>Всього з ПДВ</Text>
+                  <Text style={[styles.totalVal, { color: colors.primary, marginTop: 0 }]}>
+                    {formatMoney(vatTotals.totalWithVat)}
+                  </Text>
+                </View>
+              </View>
+            ) : (
+              <>
+                <Text style={styles.label}>Сума замовлення</Text>
+                <Text style={[styles.totalVal, { color: colors.primary }]}>
+                  {formatMoney(order.amount)}
+                </Text>
+              </>
+            )}
           </View>
         </View>
 
         <Text style={[styles.sectionTitle, { color: colors.text }]}>
           Позиції ({order.items?.length || 0})
         </Text>
-        {(order.items || []).map((it, idx) => (
-          <View
-            key={it.id || idx}
-            style={[styles.itemCard, { backgroundColor: colors.card, borderColor: colors.border }]}
-          >
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.itemName, { color: colors.text }]}>
-                {idx + 1}. {it.productName}
-              </Text>
-              <Text style={styles.sub}>
-                {it.quantity} {it.unit || 'шт'} × {formatMoney(it.price)}
-              </Text>
+        {(order.items || []).map((it, idx) => {
+          const lineTotalNoVat = isNetVatMode ? round2(Number(it.quantity || 0) * Number(it.price || 0)) : it.total;
+          return (
+            <View
+              key={it.id || idx}
+              style={[styles.itemCard, { backgroundColor: colors.card, borderColor: colors.border }]}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.itemName, { color: colors.text }]}>
+                  {idx + 1}. {it.productName}
+                </Text>
+                {isNetVatMode ? (
+                  <View style={{ marginTop: 2 }}>
+                    <Text style={styles.sub}>
+                      {it.quantity} {it.unit || 'шт'} × {formatMoney(it.price)} (без ПДВ)
+                    </Text>
+                    <Text style={styles.sub}>
+                      Ціна з ПДВ: {formatMoney(priceNoVatToWithVat(it.price))}
+                    </Text>
+                  </View>
+                ) : (
+                  <Text style={styles.sub}>
+                    {it.quantity} {it.unit || 'шт'} × {formatMoney(it.price)}
+                  </Text>
+                )}
+              </View>
+              <View style={{ alignItems: 'flex-end' }}>
+                <Text style={[styles.itemTotal, { color: colors.text }]}>
+                  {formatMoney(lineTotalNoVat)}
+                </Text>
+                {isNetVatMode && <Text style={styles.sub}>без ПДВ</Text>}
+              </View>
             </View>
-            <Text style={[styles.itemTotal, { color: colors.text }]}>{formatMoney(it.total)}</Text>
-          </View>
-        ))}
+          );
+        })}
       </ScrollView>
 
       {!order.isDeleted && (
@@ -258,6 +313,13 @@ const styles = StyleSheet.create({
   statusPill: { flex: 1, alignItems: 'center', paddingVertical: 8, borderRadius: 8 },
   totalRow: { marginTop: 12, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth },
   totalVal: { fontSize: 22, fontWeight: '800', marginTop: 2 },
+  vatSummaryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  vatSummaryLabel: { fontSize: 13, color: '#6B7280', fontWeight: '600' },
+  vatSummaryVal: { fontSize: 14, fontWeight: '700' },
   sectionTitle: { fontSize: 16, fontWeight: '700', marginTop: 4 },
   itemCard: {
     flexDirection: 'row',

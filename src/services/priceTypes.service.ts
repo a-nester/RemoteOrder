@@ -39,6 +39,8 @@ export const PriceTypesService = {
             return items.map((item: any) => ({
                 ...item,
                 id: String(item.id),
+                isVat: Boolean(item.isVat),
+                vatConvertedAt: item.vatConvertedAt || null,
                 // API returns 'deleted', local uses 'isDeleted'
                 isDeleted: item.deleted !== undefined ? !!item.deleted : !!item.isDeleted,
             }));
@@ -72,11 +74,11 @@ export const PriceTypesService = {
     /**
      * CREATE
      */
-    async createPriceType(name: string, slug: string): Promise<void> {
+    async createPriceType(name: string, slug: string, isVat = false): Promise<void> {
         const response = await fetch(`${ADMIN_API_URL}/price-types`, {
             method: "POST",
             headers: getAuthHeaders({ "Content-Type": "application/json" }),
-            body: JSON.stringify({ name, slug })
+            body: JSON.stringify({ name, slug, isVat })
         });
 
         if (!response.ok) {
@@ -88,17 +90,34 @@ export const PriceTypesService = {
     /**
      * UPDATE
      */
-    async updatePriceType(id: string, name: string, slug: string): Promise<void> {
+    async updatePriceType(id: string, name: string, slug: string, isVat?: boolean): Promise<void> {
         const response = await fetch(`${ADMIN_API_URL}/price-types/${id}`, {
             method: "PUT",
             headers: getAuthHeaders({ "Content-Type": "application/json" }),
-            body: JSON.stringify({ name, slug })
+            body: JSON.stringify({ name, slug, ...(isVat !== undefined ? { isVat } : {}) })
         });
 
         if (!response.ok) {
             const text = await response.text();
             throw new Error(`Failed to update price type: ${text}`);
         }
+    },
+
+    /**
+     * ONE-TIME CONVERT PRICES TO NET OF VAT (÷ 1.2)
+     */
+    async convertToNetVat(id: string, force = false): Promise<{ success: boolean; updatedCount: number }> {
+        const response = await fetch(`${ADMIN_API_URL}/price-types/${id}/convert-to-net-vat`, {
+            method: "POST",
+            headers: getAuthHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({ force }),
+        });
+
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            throw new Error(data?.error || `Failed to convert prices: ${response.status}`);
+        }
+        return data;
     },
 
     /**

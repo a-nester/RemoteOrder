@@ -20,6 +20,7 @@ import { PriceTypesService } from "../../services/priceTypes.service";
 import { CounterpartyService } from "../../services/counterparty.service";
 import { ClientPriceDocumentsService } from "../../services/clientPriceDocuments.service";
 import { getEffectiveProductPrice, formatMoney } from "../../utils/price.utils";
+import { calculateVatDocumentTotals, priceNoVatToWithVat } from "../../utils/vat.utils";
 import {
     getCachedAllowedCategoriesSync,
     loadCachedAllowedCategories,
@@ -61,7 +62,8 @@ export default function OrderCreateScreen({ onBack, onSaveSuccess }: OrderCreate
         submitOrder,
         discardDraft,
         clearDraft,
-        updateDraftCounterparty 
+        updateDraftCounterparty,
+        updateDraftPriceMode 
     } = useOrdersStore();
 
     // Local state for UI
@@ -261,15 +263,33 @@ export default function OrderCreateScreen({ onBack, onSaveSuccess }: OrderCreate
         return groupProductsByCategory(filteredProducts, allowedCategories, activeCollapsed);
     }, [filteredProducts, allowedCategories, collapsedGroups, productSearch]);
 
-    const clientPriceSlug = useMemo(() => {
-        if (!draft?.counterpartyId) return "standard";
+    const clientPriceType = useMemo(() => {
+        if (!draft?.counterpartyId) return null;
         const currentClient = clients.find((c) => String(c.id) === String(draft.counterpartyId));
-        if (!currentClient?.priceTypeId) return "standard";
-        const priceType = priceTypes.find(
-            (pt) => String(pt.id) === String(currentClient.priceTypeId)
+        if (!currentClient?.priceTypeId) return null;
+        return (
+            priceTypes.find(
+                (pt) => String(pt.id) === String(currentClient.priceTypeId)
+            ) || null
         );
-        return priceType?.slug || "standard";
     }, [draft?.counterpartyId, clients, priceTypes]);
+
+    const clientPriceSlug = clientPriceType?.slug || "standard";
+    const isNetVatOrder = draft?.priceIncludesVat === false;
+    const vatTotals = useMemo(
+        () => (isNetVatOrder ? calculateVatDocumentTotals(draft?.items || []) : null),
+        [isNetVatOrder, draft?.items]
+    );
+
+    // For brand-new empty drafts, sync priceIncludesVat automatically once priceTypes finish loading
+    useEffect(() => {
+        if (!draft || draft.isDraft !== 1 || (draft.items && draft.items.length > 0)) return;
+        if (!clientPriceType) return;
+        const desiredIncludesVat = !Boolean(clientPriceType.isVat);
+        if ((draft.priceIncludesVat !== false) !== desiredIncludesVat) {
+            updateDraftPriceMode(desiredIncludesVat);
+        }
+    }, [draft?.id, draft?.isDraft, draft?.items?.length, draft?.priceIncludesVat, clientPriceType, updateDraftPriceMode]);
 
     const getProductEffectivePrice = useCallback(
         (product: Product) => getEffectiveProductPrice(product, clientPriceSlug, discountsMap),
@@ -277,15 +297,17 @@ export default function OrderCreateScreen({ onBack, onSaveSuccess }: OrderCreate
     );
 
     const handleSelectClient = async (client: any) => {
+        const matchedPriceType = priceTypes.find(
+            (pt) => String(pt.id) === String(client.priceTypeId)
+        );
+        const nextPriceIncludesVat = !Boolean(matchedPriceType?.isVat);
+
         if (draft) {
-             updateDraftCounterparty({ id: client.id, name: client.name });
+             updateDraftCounterparty({ id: client.id, name: client.name }, nextPriceIncludesVat);
              
              // Recalculate prices for existing items using new client's priceType + discounts
              if (draft.items && draft.items.length > 0) {
-                 const priceType = priceTypes.find(
-                     (pt) => String(pt.id) === String(client.priceTypeId)
-                 );
-                 const priceKey = priceType?.slug || 'standard';
+                 const priceKey = matchedPriceType?.slug || 'standard';
                  let newDiscounts: Record<string, ActiveClientDiscount> =
                      ClientPriceDocumentsService.getCachedDiscountsMap(client.id);
                  try {
@@ -318,6 +340,7 @@ export default function OrderCreateScreen({ onBack, onSaveSuccess }: OrderCreate
              }
         } else {
              initDraft({ id: client.id, name: client.name });
+             updateDraftPriceMode(nextPriceIncludesVat);
         }
         setClientModalVisible(false);
     };
@@ -561,7 +584,9 @@ export default function OrderCreateScreen({ onBack, onSaveSuccess }: OrderCreate
                                 <View style={{ flex: 4, paddingRight: 6 }}>
                                     <Text style={styles.tableTextMain}>{item.productName}</Text>
                                     <Text style={styles.tableTextSub}>
-                                        {Number(item.price || 0).toFixed(2)} ₴ × {item.quantity} {item.unit}  ✎
+                                        {isNetVatOrder
+                                            ? `${Number(item.price || 0).toFixed(2)} без ПДВ / ${priceNoVatToWithVat(item.price).toFixed(2)} з ПДВ  ✎`
+                                            : `${Number(item.price || 0).toFixed(2)} ₴ × ${item.quantity} ${item.unit}  ✎`}
                                     </Text>
                                 </View>
                                 <Text style={[styles.tableText, { flex: 1.1, textAlign: 'right', fontWeight: '600' }]}>
@@ -581,10 +606,25 @@ export default function OrderCreateScreen({ onBack, onSaveSuccess }: OrderCreate
                     ))}
                 </View>
 
-                 <View style={styles.totalContainer}>
-                    <Text style={styles.totalLabel}>{t('common.total', 'Разом')}:</Text>
-                    <Text style={styles.totalValue}>{Number(draft.amount || 0).toFixed(2)} {draft.currency}</Text>
-                 </View>
+                 {isNetVatOrder && vatTotals ? (
+                    <View style={[styles.totalContainer, { flexDirection: 'column', alignItems: 'flex-end', gap: 4 }]}>
+                        <Text style={styles.tableTextSub}>
+                            Разом без ПДВ: {vatTotals.totalWithoutVat.toFixed(2)} {draft.currency}
+                        </Text>
+                        <Text style={[styles.tableTextSub, { color: '#7E22CE' }]}>
+                            ПДВ (20%): {vatTotals.vatAmount.toFixed(2)} {draft.currency}
+                        </Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            <Text style={styles.totalLabel}>Всього з ПДВ:</Text>
+                            <Text style={styles.totalValue}>{vatTotals.totalWithVat.toFixed(2)} {draft.currency}</Text>
+                        </View>
+                    </View>
+                 ) : (
+                    <View style={styles.totalContainer}>
+                        <Text style={styles.totalLabel}>{t('common.total', 'Разом')}:</Text>
+                        <Text style={styles.totalValue}>{Number(draft.amount || 0).toFixed(2)} {draft.currency}</Text>
+                    </View>
+                 )}
 
                 {/* Comment */}
                 <View style={styles.commentContainer}>
@@ -745,6 +785,11 @@ export default function OrderCreateScreen({ onBack, onSaveSuccess }: OrderCreate
                                                 >
                                                     {formatMoney(eff.price)}
                                                 </Text>
+                                                {isNetVatOrder && (
+                                                    <Text style={{ fontSize: 11, color: '#7E22CE', fontWeight: '600' }}>
+                                                        з ПДВ: {formatMoney(priceNoVatToWithVat(eff.price))}
+                                                    </Text>
+                                                )}
                                                 {eff.discountPercent !== 0 && (
                                                     <Text style={styles.basePriceStrike}>
                                                         {formatMoney(eff.basePrice, '')} (
@@ -781,7 +826,14 @@ export default function OrderCreateScreen({ onBack, onSaveSuccess }: OrderCreate
                          </Text>
                          
                          <View style={styles.inputGroup}>
-                            <Text style={styles.label}>{t('common.price', 'Ціна')} (₴)</Text>
+                            <Text style={styles.label}>
+                                {isNetVatOrder ? 'Ціна без ПДВ (₴)' : `${t('common.price', 'Ціна')} (₴)`}
+                            </Text>
+                            {isNetVatOrder && (
+                                <Text style={{ fontSize: 12, color: '#7E22CE', marginBottom: 4 }}>
+                                    Ціна з ПДВ: {priceNoVatToWithVat(parseFloat(price.replace(',', '.')) || 0).toFixed(2)} ₴
+                                </Text>
+                            )}
                             <TextInput 
                                 style={styles.input}
                                 keyboardType="decimal-pad"

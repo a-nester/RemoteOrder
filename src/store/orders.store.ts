@@ -8,6 +8,14 @@ import * as CounterpartiesDb from "../db/counterpartiesDb";
 import * as ProductsDb from "../db/productsDb";
 import { getUUID } from "../utils/uuid";
 import { useAuthStore } from "./auth.store";
+import { calculateVatDocumentTotals, round2 } from "../utils/vat.utils";
+
+const computeOrderAmount = (items: OrderItem[], priceIncludesVat?: boolean): number => {
+  if (priceIncludesVat === false) {
+    return calculateVatDocumentTotals(items).totalWithVat;
+  }
+  return round2(items.reduce((sum, i) => sum + Number(i.total || 0), 0));
+};
 
 interface OrdersState {
   orders: Order[];
@@ -32,7 +40,8 @@ interface OrdersState {
   updateDraftComment: (comment: string) => void;
   updateDraftDate: (date: string) => void;
   updateDraftStatus: (status: OrderStatus) => void;
-  updateDraftCounterparty: (counterparty: { id: string, name: string }) => void;
+  updateDraftCounterparty: (counterparty: { id: string, name: string }, priceIncludesVat?: boolean) => void;
+  updateDraftPriceMode: (priceIncludesVat: boolean) => void;
 
   saveDraft: () => Promise<void>;
   submitOrder: () => Promise<{ synced: boolean }>;
@@ -90,6 +99,7 @@ export const useOrdersStore = create<OrdersState>((set, get) => ({
                 total: order.amount,
                 date: order.date,
                 comment: order.comment || '',
+                priceIncludesVat: order.priceIncludesVat !== false,
                 isDeleted: !!order.isDeleted,
                 items: order.items || [],
               });
@@ -200,6 +210,7 @@ export const useOrdersStore = create<OrdersState>((set, get) => ({
                 };
               }),
               amount: Number(o.total || o.amount || 0),
+              priceIncludesVat: o.priceIncludesVat !== false,
               isDraft: 0,
               isDeleted: o.isDeleted ? 1 : 0,
               syncStatus: 'SYNCED',
@@ -288,7 +299,7 @@ export const useOrdersStore = create<OrdersState>((set, get) => ({
       updatedItems = [...currentItems, newItem];
     }
 
-    const updatedAmount = Math.round(updatedItems.reduce((sum, i) => sum + i.total, 0) * 100) / 100;
+    const updatedAmount = computeOrderAmount(updatedItems, draft.priceIncludesVat);
     const updatedDraft = { ...draft, items: updatedItems, amount: updatedAmount };
     set({ draft: updatedDraft });
     if (updatedDraft.isDraft === 1) {
@@ -305,14 +316,14 @@ export const useOrdersStore = create<OrdersState>((set, get) => ({
       if (item.id === itemId) {
         const updatedItem = { ...item, ...updates };
         if (updates.quantity !== undefined || updates.price !== undefined) {
-          updatedItem.total = Math.round(updatedItem.quantity * updatedItem.price * 100) / 100;
+          updatedItem.total = round2(updatedItem.quantity * updatedItem.price);
         }
         return updatedItem;
       }
       return item;
     });
 
-    const updatedAmount = Math.round(updatedItems.reduce((sum, i) => sum + i.total, 0) * 100) / 100;
+    const updatedAmount = computeOrderAmount(updatedItems, draft.priceIncludesVat);
     const updatedDraft = { ...draft, items: updatedItems, amount: updatedAmount };
 
     set({ draft: updatedDraft });
@@ -327,7 +338,7 @@ export const useOrdersStore = create<OrdersState>((set, get) => ({
 
     const currentItems = draft.items || [];
     const updatedItems = currentItems.filter(item => item.id !== itemId);
-    const updatedAmount = Math.round(updatedItems.reduce((sum, i) => sum + i.total, 0) * 100) / 100;
+    const updatedAmount = computeOrderAmount(updatedItems, draft.priceIncludesVat);
 
     const updatedDraft = { ...draft, items: updatedItems, amount: updatedAmount };
     set({ draft: updatedDraft });
@@ -366,15 +377,35 @@ export const useOrdersStore = create<OrdersState>((set, get) => ({
     }
   },
 
-  updateDraftCounterparty: (counterparty) => {
+  updateDraftCounterparty: (counterparty, priceIncludesVat) => {
     const { draft } = get();
     if (!draft) {
       return;
     }
+    const nextPriceIncludesVat =
+      priceIncludesVat !== undefined ? priceIncludesVat : draft.priceIncludesVat;
+    const updatedAmount = computeOrderAmount(draft.items || [], nextPriceIncludesVat);
     const updatedDraft = {
       ...draft,
       counterpartyId: counterparty.id,
-      counterpartyName: counterparty.name
+      counterpartyName: counterparty.name,
+      priceIncludesVat: nextPriceIncludesVat,
+      amount: updatedAmount,
+    };
+    set({ draft: updatedDraft });
+    if (updatedDraft.isDraft === 1) {
+      OrdersDb.saveOrder(updatedDraft);
+    }
+  },
+
+  updateDraftPriceMode: (priceIncludesVat) => {
+    const { draft } = get();
+    if (!draft) return;
+    const updatedAmount = computeOrderAmount(draft.items || [], priceIncludesVat);
+    const updatedDraft = {
+      ...draft,
+      priceIncludesVat,
+      amount: updatedAmount,
     };
     set({ draft: updatedDraft });
     if (updatedDraft.isDraft === 1) {
@@ -425,6 +456,7 @@ export const useOrdersStore = create<OrdersState>((set, get) => ({
               total: finalOrder.amount,
               date: finalOrder.date,
               comment: finalOrder.comment || '',
+              priceIncludesVat: finalOrder.priceIncludesVat !== false,
               isDeleted: !!finalOrder.isDeleted,
               items: finalOrder.items || [],
             });

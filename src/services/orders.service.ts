@@ -104,6 +104,7 @@ export const OrdersService = {
               total: order.amount,
               date: order.date,
               comment: order.comment || null,
+              priceIncludesVat: order.priceIncludesVat !== false,
               isDeleted: !!order.isDeleted,
               items: order.items?.map((i: any) => ({
                 id: i.productId,

@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS orders (
   clientId TEXT,
   clientEmail TEXT,
   comment TEXT,
+  priceIncludesVat INTEGER DEFAULT 1,
   isDraft INTEGER DEFAULT 0,
   isDeleted INTEGER DEFAULT 0,
   syncStatus TEXT DEFAULT 'SYNCED',
@@ -62,6 +63,8 @@ CREATE TABLE IF NOT EXISTS price_types (
   id TEXT PRIMARY KEY NOT NULL,
   name TEXT NOT NULL,
   slug TEXT NOT NULL,
+  isVat INTEGER DEFAULT 0,
+  vatConvertedAt TEXT,
   createdAt INTEGER NOT NULL,
   updatedAt INTEGER NOT NULL,
   isDeleted INTEGER DEFAULT 0

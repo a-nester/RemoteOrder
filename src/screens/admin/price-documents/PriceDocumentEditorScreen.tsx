@@ -6,6 +6,7 @@ import { PriceType } from '../../../types/priceType';
 import { getAllPriceTypes } from '../../../db/productsDb';
 import { useProductsStore } from '../../../store/products.store';
 import ProductsScreen from '../../common/ProductsScreen';
+import { priceNoVatToWithVat, priceWithVatToNoVat, round2 } from '../../../utils/vat.utils';
 
 interface Props {
     onBack: () => void;
@@ -95,12 +96,15 @@ export default function PriceDocumentEditorScreen({ onBack, documentId }: Props)
         }
     };
 
+    const targetTypeObj = priceTypes.find(t => t.id === targetPriceTypeId);
+    const sourceTypeObj = priceTypes.find(t => t.id === sourcePriceTypeId);
+    const isTargetVat = Boolean(targetTypeObj?.isVat);
+
     // Recalculate prices when formula settings change
     useEffect(() => {
         if (!isEditing || inputMethod !== 'FORMULA' || !sourcePriceTypeId) return;
 
-        const sourceType = priceTypes.find(t => t.id === sourcePriceTypeId);
-        if (!sourceType) return;
+        if (!sourceTypeObj) return;
 
         const markup = parseFloat(markupPercentage);
         if (isNaN(markup)) return;
@@ -109,16 +113,21 @@ export default function PriceDocumentEditorScreen({ onBack, documentId }: Props)
             const product = products.find(p => p.id === item.productId);
             if (!product || !product.prices) return item;
 
-            const sourcePrice = product.prices[sourceType.slug];
-            if (sourcePrice === undefined) return item;
+            const rawSourcePrice = product.prices[sourceTypeObj.slug];
+            if (rawSourcePrice === undefined) return item;
 
-            let newPrice = Number(sourcePrice) * (1 + markup / 100);
+            const basePrice = isTargetVat && sourceTypeObj.isVat
+                ? priceNoVatToWithVat(Number(rawSourcePrice))
+                : Number(rawSourcePrice);
+
+            let newPrice = basePrice * (1 + markup / 100);
             newPrice = roundPrice(newPrice, roundingMethod);
-            
-            return { ...item, price: newPrice };
+
+            const finalStoredPrice = isTargetVat ? priceWithVatToNoVat(newPrice) : newPrice;
+            return { ...item, price: finalStoredPrice };
         }));
 
-    }, [inputMethod, sourcePriceTypeId, markupPercentage, roundingMethod, isEditing, products, priceTypes]);
+    }, [inputMethod, sourcePriceTypeId, targetPriceTypeId, markupPercentage, roundingMethod, isEditing, products, priceTypes, isTargetVat, sourceTypeObj]);
 
 
     const removeItem = (productId: string) => {
@@ -185,22 +194,18 @@ export default function PriceDocumentEditorScreen({ onBack, documentId }: Props)
         // Determine initial price
         let initialPrice = 0;
         if (inputMethod === 'FORMULA' && sourcePriceTypeId) {
-            // Find price of source type
-            // This is tricky because `product` object from `ProductsScreen` might not have all prices 
-            // if it comes from a lightweight list. But usually `prices` object is there.
-            // Let's assume we have `product.prices`.
-            // We need to map UUID to slug... locally?
             const sourceType = priceTypes.find(t => t.id === sourcePriceTypeId);
             if (sourceType && product.prices) {
-                const sourcePrice = product.prices[sourceType.slug] || 0;
+                const rawSource = Number(product.prices[sourceType.slug] || 0);
+                const basePrice = isTargetVat && sourceType.isVat ? priceNoVatToWithVat(rawSource) : rawSource;
                 const markup = parseFloat(markupPercentage) || 0;
-                initialPrice = Number(sourcePrice) * (1 + markup / 100);
+                const calcGross = roundPrice(basePrice * (1 + markup / 100), roundingMethod);
+                initialPrice = isTargetVat ? priceWithVatToNoVat(calcGross) : calcGross;
             }
         } else {
-            // Manual: maybe prefill with current target price?
             const targetType = priceTypes.find(t => t.id === targetPriceTypeId);
             if (targetType && product.prices) {
-                initialPrice = product.prices[targetType.slug] || 0;
+                initialPrice = Number(product.prices[targetType.slug] || 0);
             }
         }
 
@@ -216,7 +221,17 @@ export default function PriceDocumentEditorScreen({ onBack, documentId }: Props)
     };
 
     const updateItemPrice = (productId: string, price: string) => {
-        setItems(prev => prev.map(i => i.productId === productId ? { ...i, price: parseFloat(price) || 0 } : i));
+        const parsed = parseFloat(price.replace(',', '.'));
+        if (!Number.isNaN(parsed) && parsed >= 0) {
+            setItems(prev => prev.map(i => i.productId === productId ? { ...i, price: round2(parsed) } : i));
+        }
+    };
+
+    const updateItemPriceWithVat = (productId: string, priceWithVatStr: string) => {
+        const parsed = parseFloat(priceWithVatStr.replace(',', '.'));
+        if (!Number.isNaN(parsed) && parsed >= 0) {
+            setItems(prev => prev.map(i => i.productId === productId ? { ...i, price: priceWithVatToNoVat(parsed) } : i));
+        }
     };
 
     const SelectionModal = ({ visible, onClose, title, options, onSelect }: any) => (
@@ -326,7 +341,14 @@ export default function PriceDocumentEditorScreen({ onBack, documentId }: Props)
             <View style={styles.listContainer}>
                 <View style={styles.listHeader}>
                     <Text style={styles.colsName}>Product</Text>
-                    <Text style={styles.colsPrice}>Price</Text>
+                    <Text style={[styles.colsPrice, isTargetVat && { width: 76 }]}>
+                        {isTargetVat ? 'Без ПДВ' : 'Price'}
+                    </Text>
+                    {isTargetVat && (
+                        <Text style={[styles.colsPrice, { width: 76, color: '#7E22CE', marginLeft: 6 }]}>
+                            З ПДВ
+                        </Text>
+                    )}
                      <View style={{ width: 40 }} />
                 </View>
                 <FlatList
@@ -334,17 +356,30 @@ export default function PriceDocumentEditorScreen({ onBack, documentId }: Props)
                     keyExtractor={item => item.productId}
                     renderItem={({ item }) => (
                         <View style={styles.itemRow}>
-                            <View style={{ flex: 1 }}>
+                            <View style={{ flex: 1, paddingRight: 6 }}>
                                 <Text style={styles.itemName}>{item.productName || 'Product'}</Text>
                                 <Text style={styles.itemUnit}>{item.unit}</Text>
                             </View>
                             <TextInput
-                                style={styles.priceInput}
-                                value={item.price.toString()}
-                                onChangeText={(text) => updateItemPrice(item.productId, text)}
-                                keyboardType="numeric"
+                                style={[styles.priceInput, isTargetVat && { width: 76 }]}
+                                defaultValue={String(item.price)}
+                                value={isTargetVat ? undefined : item.price.toString()}
+                                key={isTargetVat ? `nv-${item.productId}-${item.price}` : undefined}
+                                onEndEditing={isTargetVat ? (e) => updateItemPrice(item.productId, e.nativeEvent.text) : undefined}
+                                onChangeText={isTargetVat ? undefined : (text) => updateItemPrice(item.productId, text)}
+                                keyboardType="decimal-pad"
                                 editable={isEditing}
                             />
+                            {isTargetVat && (
+                                <TextInput
+                                    style={[styles.priceInput, { width: 76, marginLeft: 6, backgroundColor: '#FAF5FF', borderColor: '#D8B4FE', color: '#6B21A8' }]}
+                                    defaultValue={priceNoVatToWithVat(item.price).toFixed(2)}
+                                    key={`wv-${item.productId}-${item.price}`}
+                                    onEndEditing={(e) => updateItemPriceWithVat(item.productId, e.nativeEvent.text)}
+                                    keyboardType="decimal-pad"
+                                    editable={isEditing}
+                                />
+                            )}
                             {isEditing && (
                                 <TouchableOpacity 
                                     style={styles.deleteButton} 

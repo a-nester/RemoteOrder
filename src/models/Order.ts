@@ -12,6 +12,8 @@ export type OrderItem = {
   productName: string;
   quantity: number;
   price: number;
+  priceNoVat?: number;
+  priceWithVat?: number;
   unit: string;
   total: number;
 };
@@ -35,6 +37,7 @@ export type Order = {
   clientId?: string;
   clientEmail?: string;
   comment?: string;
+  priceIncludesVat?: boolean;
   isDraft: number; // 0 or 1 for SQLite boolean
   isDeleted?: number | boolean;
   syncStatus?: OrderSyncStatus;

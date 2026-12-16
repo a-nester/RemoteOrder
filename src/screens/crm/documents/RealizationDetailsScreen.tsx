@@ -16,6 +16,7 @@ import { RealizationService } from '../../../services/realization.service';
 import { getErrorMessage } from '../../../services/api.client';
 import { Realization, TtnPresetsResponse } from '../../../types/realization';
 import { formatDateTime, formatMoney } from '../../../utils/price.utils';
+import { getRealizationVatBreakdown } from '../../../utils/vat.utils';
 import { ScreenHeader } from '../../../components/crm/ScreenHeader';
 import { StatusBadge } from '../../../components/crm/StatusBadge';
 import { LoadingState, EmptyState } from '../../../components/crm/CrmUI';
@@ -171,6 +172,8 @@ export default function RealizationDetailsScreen({ id }: Props) {
 
   const isVat =
     doc.salesType === 'з ПДВ' || doc.counterpartyDefaultSalesType === 'з ПДВ';
+  const vatBreakdown = getRealizationVatBreakdown(doc);
+  const isNetVatMode = vatBreakdown.isNetVatMode;
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
@@ -228,19 +231,54 @@ export default function RealizationDetailsScreen({ id }: Props) {
           </View>
 
           <View style={[styles.totalBar, { borderTopColor: colors.border }]}>
-            <View>
-              <Text style={styles.infoLabel}>Загальна сума</Text>
-              <Text style={[styles.totalAmount, { color: colors.primary }]}>
-                {formatMoney(doc.amount)}
-              </Text>
-            </View>
-            {user?.role === 'admin' && doc.profit !== undefined && (
-              <View style={{ alignItems: 'flex-end' }}>
-                <Text style={styles.infoLabel}>Прибуток</Text>
-                <Text style={[styles.profitValue, { color: '#059669' }]}>
-                  {formatMoney(doc.profit)}
-                </Text>
+            {isNetVatMode ? (
+              <View style={{ flex: 1, gap: 4 }}>
+                <View style={styles.vatSummaryRow}>
+                  <Text style={styles.vatSummaryLabel}>Разом без ПДВ</Text>
+                  <Text style={[styles.vatSummaryVal, { color: colors.text }]}>
+                    {formatMoney(vatBreakdown.totalWithoutVat)}
+                  </Text>
+                </View>
+                <View style={styles.vatSummaryRow}>
+                  <Text style={styles.vatSummaryLabel}>ПДВ (20%)</Text>
+                  <Text style={[styles.vatSummaryVal, { color: colors.text }]}>
+                    {formatMoney(vatBreakdown.vatAmount)}
+                  </Text>
+                </View>
+                <View style={[styles.vatSummaryRow, { marginTop: 4 }]}>
+                  <View>
+                    <Text style={styles.infoLabel}>Всього з ПДВ</Text>
+                    <Text style={[styles.totalAmount, { color: colors.primary }]}>
+                      {formatMoney(vatBreakdown.totalWithVat)}
+                    </Text>
+                  </View>
+                  {user?.role === 'admin' && doc.profit !== undefined && (
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text style={styles.infoLabel}>Прибуток</Text>
+                      <Text style={[styles.profitValue, { color: '#059669' }]}>
+                        {formatMoney(doc.profit)}
+                      </Text>
+                    </View>
+                  )}
+                </View>
               </View>
+            ) : (
+              <>
+                <View>
+                  <Text style={styles.infoLabel}>Загальна сума</Text>
+                  <Text style={[styles.totalAmount, { color: colors.primary }]}>
+                    {formatMoney(doc.amount)}
+                  </Text>
+                </View>
+                {user?.role === 'admin' && doc.profit !== undefined && (
+                  <View style={{ alignItems: 'flex-end' }}>
+                    <Text style={styles.infoLabel}>Прибуток</Text>
+                    <Text style={[styles.profitValue, { color: '#059669' }]}>
+                      {formatMoney(doc.profit)}
+                    </Text>
+                  </View>
+                )}
+              </>
             )}
           </View>
         </View>
@@ -481,25 +519,45 @@ export default function RealizationDetailsScreen({ id }: Props) {
         <Text style={[styles.itemsHeading, { color: colors.text }]}>
           Позиції ({doc.items?.length || 0})
         </Text>
-        {(doc.items || []).map((item, idx) => (
-          <View
-            key={item.id || idx}
-            style={[styles.itemCard, { backgroundColor: colors.card, borderColor: colors.border }]}
-          >
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.itemName, { color: colors.text }]}>
-                {idx + 1}. {item.productName || item.productId}
-              </Text>
-              <Text style={styles.itemSub}>
-                {Number(item.quantity).toFixed(3).replace(/\.?0+$/, '')} {item.unit || 'шт'} ×{' '}
-                {formatMoney(item.price)}
-              </Text>
+        {(doc.items || []).map((item, idx) => {
+          const line = vatBreakdown.lines[idx];
+          return (
+            <View
+              key={item.id || idx}
+              style={[styles.itemCard, { backgroundColor: colors.card, borderColor: colors.border }]}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.itemName, { color: colors.text }]}>
+                  {idx + 1}. {item.productName || item.productId}
+                </Text>
+                {isNetVatMode && line ? (
+                  <View style={{ marginTop: 2 }}>
+                    <Text style={styles.itemSub}>
+                      {Number(item.quantity).toFixed(3).replace(/\.?0+$/, '')} {item.unit || 'шт'} ×{' '}
+                      {formatMoney(line.priceNoVat)} (без ПДВ)
+                    </Text>
+                    <Text style={styles.itemSub}>
+                      Ціна з ПДВ: {formatMoney(line.priceWithVat)}
+                    </Text>
+                  </View>
+                ) : (
+                  <Text style={styles.itemSub}>
+                    {Number(item.quantity).toFixed(3).replace(/\.?0+$/, '')} {item.unit || 'шт'} ×{' '}
+                    {formatMoney(item.price)}
+                  </Text>
+                )}
+              </View>
+              <View style={{ alignItems: 'flex-end' }}>
+                <Text style={[styles.itemTotal, { color: colors.text }]}>
+                  {formatMoney(isNetVatMode && line ? line.sumNoVat : item.total)}
+                </Text>
+                {isNetVatMode && line && (
+                  <Text style={styles.itemSub}>без ПДВ</Text>
+                )}
+              </View>
             </View>
-            <Text style={[styles.itemTotal, { color: colors.text }]}>
-              {formatMoney(item.total)}
-            </Text>
-          </View>
-        ))}
+          );
+        })}
       </ScrollView>
 
       {/* Sticky Footer Action Bar */}
@@ -578,6 +636,13 @@ const styles = StyleSheet.create({
   },
   totalAmount: { fontSize: 22, fontWeight: '800', marginTop: 2 },
   profitValue: { fontSize: 16, fontWeight: '700', marginTop: 2 },
+  vatSummaryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  vatSummaryLabel: { fontSize: 13, color: '#6B7280', fontWeight: '600' },
+  vatSummaryVal: { fontSize: 14, fontWeight: '700' },
   quickActionsRow: { flexDirection: 'row', gap: 8 },
   quickBtn: {
     flex: 1,

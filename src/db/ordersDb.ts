@@ -39,6 +39,9 @@ export function initOrdersTable() {
     if (!updatedCols.some((c) => c.name === "syncError")) {
       db.execSync("ALTER TABLE orders ADD COLUMN syncError TEXT");
     }
+    if (!updatedCols.some((c) => c.name === "priceIncludesVat")) {
+      db.execSync("ALTER TABLE orders ADD COLUMN priceIncludesVat INTEGER DEFAULT 1");
+    }
   } catch (e) {
     console.error("Failed to init orders table", e);
   }
@@ -161,8 +164,8 @@ export function saveOrder(order: Order) {
     // 1. Upsert Order
     db.runSync(
       `INSERT OR REPLACE INTO orders
-         (id, date, counterpartyId, counterpartyName, amount, currency, status, docNumber, createdAt, updatedAt, clientId, clientEmail, comment, isDraft, isDeleted, syncStatus, syncOperation, syncError)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, date, counterpartyId, counterpartyName, amount, currency, status, docNumber, createdAt, updatedAt, clientId, clientEmail, comment, priceIncludesVat, isDraft, isDeleted, syncStatus, syncOperation, syncError)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         order.id,
         order.date,
@@ -177,6 +180,7 @@ export function saveOrder(order: Order) {
         order.clientId || null,
         order.clientEmail || null,
         order.comment || null,
+        order.priceIncludesVat === false ? 0 : 1,
         order.isDraft,
         order.isDeleted ? 1 : 0,
         order.syncStatus || "SYNCED",
@@ -227,6 +231,7 @@ function mapOrderFromDb(row: any): Order {
   const items = getOrderItems(row.id);
   return {
     ...row,
+    priceIncludesVat: row.priceIncludesVat !== 0,
     items: items || []
   };
 }

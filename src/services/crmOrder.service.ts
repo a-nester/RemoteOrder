@@ -29,6 +29,7 @@ const mapOrder = (raw: any): Order => {
     status: (raw.status || 'NEW') as OrderStatus,
     docNumber: raw.docNumber,
     comment: raw.comment,
+    priceIncludesVat: raw.priceIncludesVat !== false,
     isDraft: 0,
     isDeleted: !!raw.isDeleted,
     createdAt: raw.createdAt ? new Date(raw.createdAt).getTime() : Date.now(),

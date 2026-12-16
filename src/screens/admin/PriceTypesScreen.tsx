@@ -9,7 +9,8 @@ import {
     Alert,
     KeyboardAvoidingView,
     Platform,
-    Modal
+    Modal,
+    Switch
 } from "react-native";
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { PriceType } from "../../types/priceType";
@@ -30,6 +31,7 @@ export default function PriceTypesScreen({ onBack }: Props) {
     // Form
     const [name, setName] = useState("");
     const [slug, setSlug] = useState("");
+    const [isVat, setIsVat] = useState(false);
 
     const sync = useProductsStore(s => s.sync);
 
@@ -47,10 +49,12 @@ export default function PriceTypesScreen({ onBack }: Props) {
             setEditingType(type);
             setName(type.name);
             setSlug(type.slug);
+            setIsVat(Boolean(type.isVat));
         } else {
             setEditingType(null);
             setName("");
             setSlug("");
+            setIsVat(false);
         }
         setModalVisible(true);
     };
@@ -64,9 +68,9 @@ export default function PriceTypesScreen({ onBack }: Props) {
         try {
             setLoading(true);
             if (editingType) {
-                await PriceTypesService.updatePriceType(editingType.id, name, slug);
+                await PriceTypesService.updatePriceType(editingType.id, name, slug, isVat);
             } else {
-                await PriceTypesService.createPriceType(name, slug);
+                await PriceTypesService.createPriceType(name, slug, isVat);
             }
             await sync(); // Sync to update local DB
             loadData();
@@ -76,6 +80,34 @@ export default function PriceTypesScreen({ onBack }: Props) {
         } finally {
             setLoading(false);
         }
+    };
+
+    const handleConvertToNetVat = (pt: PriceType) => {
+        const alreadyConverted = Boolean(pt.vatConvertedAt);
+        const message = alreadyConverted
+            ? `УВАГА! Ціни для "${pt.name}" вже переводилися у без ПДВ. Повторне ділення на 1.2 зменшить ціни ще на 20%! Продовжити?`
+            : `Перевести всі поточні ціни товарів для "${pt.name}" у ціни без ПДВ (÷ 1.2)?`;
+
+        Alert.alert("Перевести ціни ÷ 1.2", message, [
+            { text: "Скасувати", style: "cancel" },
+            {
+                text: "Перевести",
+                style: alreadyConverted ? "destructive" : "default",
+                onPress: async () => {
+                    try {
+                        setLoading(true);
+                        const res = await PriceTypesService.convertToNetVat(pt.id, alreadyConverted);
+                        await sync();
+                        loadData();
+                        Alert.alert("Готово", `Оновлено ціни для ${res.updatedCount} товарів (÷ 1.2).`);
+                    } catch (error: any) {
+                        Alert.alert("Помилка", error.message || "Не вдалося перевести ціни");
+                    } finally {
+                        setLoading(false);
+                    }
+                },
+            },
+        ]);
     };
 
     const handleDelete = (id: string) => {
@@ -102,9 +134,26 @@ export default function PriceTypesScreen({ onBack }: Props) {
 
     const renderItem = ({ item }: { item: PriceType }) => (
         <TouchableOpacity style={styles.card} onPress={() => handleOpenModal(item)}>
-            <View>
-                <Text style={styles.cardTitle}>{item.name}</Text>
+            <View style={{ flex: 1 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <Text style={styles.cardTitle}>{item.name}</Text>
+                    {item.isVat && (
+                        <View style={styles.vatBadge}>
+                            <Text style={styles.vatBadgeText}>з ПДВ</Text>
+                        </View>
+                    )}
+                </View>
                 <Text style={styles.cardSubtitle}>{item.slug}</Text>
+                {item.isVat && (
+                    <TouchableOpacity
+                        onPress={() => handleConvertToNetVat(item)}
+                        style={styles.convertBtn}
+                    >
+                        <Text style={styles.convertBtnText}>
+                            {item.vatConvertedAt ? 'Переведено ÷ 1.2 (повторити)' : 'Перевести ціни ÷ 1.2'}
+                        </Text>
+                    </TouchableOpacity>
+                )}
             </View>
             <TouchableOpacity onPress={() => handleDelete(item.id)} style={styles.deleteBtn}>
                 <Text style={styles.deleteText}>Delete</Text>
@@ -162,6 +211,16 @@ export default function PriceTypesScreen({ onBack }: Props) {
                             autoCapitalize="none"
                         />
 
+                        <View style={styles.vatSwitchRow}>
+                            <View style={{ flex: 1, paddingRight: 12 }}>
+                                <Text style={styles.label}>з ПДВ</Text>
+                                <Text style={styles.vatHint}>
+                                    Основна ціна без ПДВ; з ПДВ = × 1.2
+                                </Text>
+                            </View>
+                            <Switch value={isVat} onValueChange={setIsVat} />
+                        </View>
+
                         <View style={styles.modalActions}>
                             <TouchableOpacity onPress={() => setModalVisible(false)} style={styles.cancelButton}>
                                 <Text style={styles.cancelButtonText}>Cancel</Text>
@@ -212,5 +271,11 @@ const styles = StyleSheet.create({
     cancelButton: { flex: 1, padding: 12, alignItems: "center", borderRadius: 8, backgroundColor: "#E2E8F0" },
     cancelButtonText: { color: "#475569", fontWeight: "600" },
     saveButtonModal: { flex: 1, padding: 12, alignItems: "center", borderRadius: 8, backgroundColor: "#3B82F6" },
-    saveButtonText: { color: "#fff", fontWeight: "600" }
+    saveButtonText: { color: "#fff", fontWeight: "600" },
+    vatBadge: { backgroundColor: "#F3E8FF", paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 },
+    vatBadgeText: { color: "#7E22CE", fontSize: 11, fontWeight: "700" },
+    convertBtn: { marginTop: 8, alignSelf: "flex-start", backgroundColor: "#FEF3C7", paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6 },
+    convertBtnText: { color: "#92400E", fontSize: 12, fontWeight: "600" },
+    vatSwitchRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 16 },
+    vatHint: { fontSize: 12, color: "#64748B" }
 });

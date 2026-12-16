@@ -19,6 +19,8 @@ export interface RealizationItem {
   weight?: number;
   quantity: number;
   price: number;
+  priceNoVat?: number | null;
+  totalNoVat?: number | null;
   total: number;
   createdAt?: string;
 }
@@ -66,6 +68,7 @@ export interface Realization {
   currency: string;
   comment?: string;
   salesType?: string;
+  priceIncludesVat?: boolean;
   createdAt?: string;
   updatedAt?: string;
   createdBy?: string;
@@ -85,6 +88,7 @@ export interface Realization {
   counterpartyPhone?: string;
   counterpartyEdrpou?: string;
   counterpartyDefaultSalesType?: string;
+  counterpartyPriceTypeIsVat?: boolean;
   counterpartyGroupName?: string;
   warehouseName?: string;
   organizationName?: string;

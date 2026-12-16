@@ -17,6 +17,7 @@ import { Product } from '../../types/product';
 import { ActiveClientDiscount } from '../../types/clientPriceDocument';
 import { OrganizationService } from '../../services/organization.service';
 import { getEffectiveProductPrice, formatMoney } from '../../utils/price.utils';
+import { priceNoVatToWithVat, round2 } from '../../utils/vat.utils';
 import {
   getCachedAllowedCategoriesSync,
   loadCachedAllowedCategories,
@@ -31,6 +32,7 @@ interface ProductPickerModalProps {
   visible: boolean;
   products: Product[];
   priceSlug?: string;
+  isNetVatMode?: boolean;
   discountsMap?: Record<string, ActiveClientDiscount | number>;
   stockMap?: Record<string, number>;
   onAddProduct: (product: Product, quantity: number, price: number) => void;
@@ -41,6 +43,7 @@ export const ProductPickerModal: React.FC<ProductPickerModalProps> = ({
   visible,
   products,
   priceSlug = 'standard',
+  isNetVatMode = false,
   discountsMap = {},
   stockMap,
   onAddProduct,
@@ -273,7 +276,13 @@ export const ProductPickerModal: React.FC<ProductPickerModalProps> = ({
                     ]}
                   >
                     {formatMoney(eff.price)}
+                    {isNetVatMode ? ' б/ПДВ' : ''}
                   </Text>
+                  {isNetVatMode && eff.price > 0 && (
+                    <Text style={styles.metaText}>
+                      з ПДВ: {formatMoney(priceNoVatToWithVat(eff.price))}
+                    </Text>
+                  )}
                   {eff.discountPercent !== 0 && (
                     <Text style={styles.basePriceStrike}>
                       {formatMoney(eff.basePrice, '')} (
@@ -326,7 +335,9 @@ export const ProductPickerModal: React.FC<ProductPickerModalProps> = ({
                   />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.fieldLabel, { color: colors.text }]}>Ціна (₴)</Text>
+                  <Text style={[styles.fieldLabel, { color: colors.text }]}>
+                    {isNetVatMode ? 'Ціна без ПДВ (₴)' : 'Ціна (₴)'}
+                  </Text>
                   <TextInput
                     value={priceInput}
                     onChangeText={setPriceInput}
@@ -340,16 +351,46 @@ export const ProductPickerModal: React.FC<ProductPickerModalProps> = ({
                       },
                     ]}
                   />
+                  {isNetVatMode && (
+                    <Text style={[styles.metaText, { marginTop: 4 }]}>
+                      з ПДВ: {formatMoney(priceNoVatToWithVat(parseFloat(priceInput.replace(',', '.')) || 0))}
+                    </Text>
+                  )}
                 </View>
               </View>
 
-              <Text style={[styles.lineTotal, { color: colors.primary }]}>
-                Сума:{' '}
-                {formatMoney(
-                  (parseFloat(qtyInput.replace(',', '.')) || 0) *
-                    (parseFloat(priceInput.replace(',', '.')) || 0)
-                )}
-              </Text>
+              {isNetVatMode ? (
+                <View style={{ marginTop: 12, alignItems: 'flex-end', gap: 2 }}>
+                  <Text style={[styles.lineTotal, { color: colors.primary, marginTop: 0 }]}>
+                    Сума без ПДВ:{' '}
+                    {formatMoney(
+                      round2(
+                        (parseFloat(qtyInput.replace(',', '.')) || 0) *
+                          (parseFloat(priceInput.replace(',', '.')) || 0)
+                      )
+                    )}
+                  </Text>
+                  <Text style={styles.metaText}>
+                    з ПДВ:{' '}
+                    {formatMoney(
+                      priceNoVatToWithVat(
+                        round2(
+                          (parseFloat(qtyInput.replace(',', '.')) || 0) *
+                            (parseFloat(priceInput.replace(',', '.')) || 0)
+                        )
+                      )
+                    )}
+                  </Text>
+                </View>
+              ) : (
+                <Text style={[styles.lineTotal, { color: colors.primary }]}>
+                  Сума:{' '}
+                  {formatMoney(
+                    (parseFloat(qtyInput.replace(',', '.')) || 0) *
+                      (parseFloat(priceInput.replace(',', '.')) || 0)
+                  )}
+                </Text>
+              )}
 
               <View style={styles.qtyActions}>
                 <TouchableOpacity
