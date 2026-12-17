@@ -88,4 +88,15 @@ export class PriceDocumentsService {
         });
         if (!response.ok) throw new Error("Failed to apply document");
     }
+
+    static async deleteDocument(id: string): Promise<void> {
+        const response = await fetch(`${API_URL}/price-documents/${id}`, {
+            method: "DELETE",
+            headers: getAuthHeaders(),
+        });
+        if (!response.ok) {
+            const errBody = await response.json().catch(() => ({}));
+            throw new Error(errBody.error || "Не вдалося видалити документ");
+        }
+    }
 }

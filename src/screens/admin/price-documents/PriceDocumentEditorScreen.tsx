@@ -256,6 +256,32 @@ export default function PriceDocumentEditorScreen({ onBack, documentId }: Props)
         return <ProductsScreen onBack={() => setShowProductSelector(false)} onSelectProduct={handleAddProduct} role="admin" />;
     }
 
+    const handleDelete = () => {
+        if (!documentId || status !== 'DRAFT') return;
+        Alert.alert(
+            'Видалити чернетку',
+            'Ви впевнені, що хочете видалити цю чернетку встановлення цін?',
+            [
+                { text: 'Скасувати', style: 'cancel' },
+                {
+                    text: 'Видалити',
+                    style: 'destructive',
+                    onPress: async () => {
+                        setSaving(true);
+                        try {
+                            await PriceDocumentsService.deleteDocument(documentId);
+                            onBack();
+                        } catch (error: any) {
+                            Alert.alert('Помилка', error?.message || 'Не вдалося видалити документ');
+                        } finally {
+                            setSaving(false);
+                        }
+                    },
+                },
+            ]
+        );
+    };
+
     const currentTargetName = priceTypes.find(t => t.id === targetPriceTypeId)?.name || 'Select...';
     const currentSourceName = priceTypes.find(t => t.id === sourcePriceTypeId)?.name || 'Select...';
 
@@ -267,15 +293,22 @@ export default function PriceDocumentEditorScreen({ onBack, documentId }: Props)
                 <Text style={styles.title}>{documentId ? (isEditing ? 'Editing Document' : 'View Document') : 'New Document'}</Text>
                 
                 {/* Header Action Button */}
-                {!isEditing ? (
-                    <TouchableOpacity onPress={() => setIsEditing(true)}>
-                         <Text style={styles.saveText}>Edit</Text>
-                    </TouchableOpacity>
-                ) : (
-                    <TouchableOpacity onPress={() => handleSave(false)} disabled={saving || !isEditing}>
-                        {isEditing && <Text style={[styles.saveText, (!isEditing) && styles.disabledText]}>Save</Text>}
-                    </TouchableOpacity>
-                )}
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                    {documentId && status === 'DRAFT' && (
+                        <TouchableOpacity onPress={handleDelete} disabled={saving}>
+                            <Text style={{ fontSize: 15, color: '#DC2626', fontWeight: '600' }}>Видалити</Text>
+                        </TouchableOpacity>
+                    )}
+                    {!isEditing ? (
+                        <TouchableOpacity onPress={() => setIsEditing(true)}>
+                             <Text style={styles.saveText}>Edit</Text>
+                        </TouchableOpacity>
+                    ) : (
+                        <TouchableOpacity onPress={() => handleSave(false)} disabled={saving || !isEditing}>
+                            {isEditing && <Text style={[styles.saveText, (!isEditing) && styles.disabledText]}>Save</Text>}
+                        </TouchableOpacity>
+                    )}
+                </View>
             </View>
 
             {/* Document Details (Context Menus) */}

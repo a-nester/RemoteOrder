@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, FlatList, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
+import { View, Text, FlatList, StyleSheet, TouchableOpacity, ActivityIndicator, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { PriceDocumentsService, PriceDocument } from '../../../services/priceDocuments.service';
 
@@ -29,12 +29,48 @@ export default function PriceDocumentsListScreen({ onBack, onSelectDocument, onC
         }
     };
 
+    const handleDeleteDocument = (doc: PriceDocument) => {
+        if (doc.status !== 'DRAFT') return;
+        Alert.alert(
+            'Видалити чернетку',
+            'Ви впевнені, що хочете видалити цю чернетку встановлення цін?',
+            [
+                { text: 'Скасувати', style: 'cancel' },
+                {
+                    text: 'Видалити',
+                    style: 'destructive',
+                    onPress: async () => {
+                        try {
+                            await PriceDocumentsService.deleteDocument(doc.id);
+                            loadDocuments();
+                        } catch (error: any) {
+                            Alert.alert('Помилка', error?.message || 'Не вдалося видалити документ');
+                        }
+                    },
+                },
+            ]
+        );
+    };
+
     const renderItem = ({ item }: { item: PriceDocument }) => (
         <TouchableOpacity style={styles.card} onPress={() => onSelectDocument(item)}>
             <View style={styles.row}>
                 <Text style={styles.date}>{new Date(item.date).toLocaleDateString()}</Text>
-                <View style={[styles.statusBadge, item.status === 'APPLIED' ? styles.statusApplied : styles.statusDraft]}>
-                    <Text style={styles.statusText}>{item.status}</Text>
+                <View style={styles.rowRight}>
+                    <View style={[styles.statusBadge, item.status === 'APPLIED' ? styles.statusApplied : styles.statusDraft]}>
+                        <Text style={styles.statusText}>{item.status}</Text>
+                    </View>
+                    {item.status === 'DRAFT' && (
+                        <TouchableOpacity
+                            style={styles.deleteBtn}
+                            onPress={(e) => {
+                                e.stopPropagation?.();
+                                handleDeleteDocument(item);
+                            }}
+                        >
+                            <Text style={styles.deleteBtnText}>Видалити</Text>
+                        </TouchableOpacity>
+                    )}
                 </View>
             </View>
             <Text style={styles.type}>Target: {item.targetPriceTypeName || 'Unknown'}</Text>
@@ -85,7 +121,10 @@ const styles = StyleSheet.create({
         backgroundColor: '#fff', padding: 16, borderRadius: 8, marginBottom: 12,
         shadowColor: "#000", shadowOpacity: 0.05, shadowRadius: 2, shadowOffset: { width: 0, height: 1 }
     },
-    row: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 },
+    row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
+    rowRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    deleteBtn: { backgroundColor: '#FEE2E2', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
+    deleteBtnText: { fontSize: 12, fontWeight: '600', color: '#DC2626' },
     date: { fontSize: 16, fontWeight: '600', color: '#1E293B' },
     statusBadge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12 },
     statusDraft: { backgroundColor: '#E2E8F0' },
