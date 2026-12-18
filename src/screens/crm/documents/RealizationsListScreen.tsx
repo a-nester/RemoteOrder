@@ -53,6 +53,9 @@ export default function RealizationsListScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [actionItem, setActionItem] = useState<Realization | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkPosting, setBulkPosting] = useState(false);
 
   const canUnpost =
     user?.role === 'admin' || !!user?.permissions?.canUnpostRealization;
@@ -104,6 +107,73 @@ export default function RealizationsListScreen() {
     () => filtered.reduce((acc, r) => acc + Number(r.amount || 0), 0),
     [filtered]
   );
+
+  const draftItems = useMemo(
+    () => filtered.filter((r) => r.status !== 'POSTED' && r.status !== 'CANCELED'),
+    [filtered]
+  );
+
+  const selectedDrafts = useMemo(
+    () => draftItems.filter((r) => selectedIds.has(r.id)),
+    [draftItems, selectedIds]
+  );
+
+  const toggleSelectItem = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllDrafts = () => {
+    if (selectedDrafts.length === draftItems.length && draftItems.length > 0) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(draftItems.map((d) => d.id)));
+    }
+  };
+
+  const handleBulkPost = () => {
+    const ids = selectedDrafts.map((d) => d.id);
+    if (ids.length === 0 || bulkPosting) return;
+    Alert.alert(
+      'Масове проведення',
+      `Провести ${ids.length} обраних накладних? Це спише товари зі складу.`,
+      [
+        { text: 'Скасувати', style: 'cancel' },
+        {
+          text: 'Провести',
+          onPress: async () => {
+            setBulkPosting(true);
+            try {
+              const res = await RealizationService.bulkPostRealizations(ids);
+              setSelectedIds(new Set());
+              setSelectMode(false);
+              await loadData(true);
+              if (res.failed.length === 0) {
+                Alert.alert('Готово', `Успішно проведено накладних: ${res.posted.length}`);
+              } else {
+                const errLines = res.failed
+                  .slice(0, 6)
+                  .map((f) => `• №${f.number} (${f.counterpartyName}): ${f.error}`)
+                  .join('\n');
+                Alert.alert(
+                  `Проведено: ${res.posted.length}, помилок: ${res.failed.length}`,
+                  errLines
+                );
+              }
+            } catch (err) {
+              Alert.alert('Помилка', getErrorMessage(err, 'Не вдалося провести накладні'));
+            } finally {
+              setBulkPosting(false);
+            }
+          },
+        },
+      ]
+    );
+  };
 
   const handlePost = async (item: Realization) => {
     try {
@@ -230,6 +300,17 @@ export default function RealizationsListScreen() {
         onBack={nav.pop}
         actions={[
           {
+            icon: selectMode ? 'close-outline' : 'checkbox-outline',
+            onPress: () => {
+              if (selectMode) {
+                setSelectMode(false);
+                setSelectedIds(new Set());
+              } else {
+                setSelectMode(true);
+              }
+            },
+          },
+          {
             icon: sortAsc ? 'arrow-up-outline' : 'arrow-down-outline',
             onPress: () => setSortAsc((v) => !v),
           },
@@ -295,6 +376,37 @@ export default function RealizationsListScreen() {
             </TouchableOpacity>
           </View>
         )}
+
+        {selectMode && (
+          <View style={styles.bulkBar}>
+            <TouchableOpacity onPress={toggleSelectAllDrafts} style={styles.bulkSelectAllBtn}>
+              <Ionicons
+                name={
+                  draftItems.length > 0 && selectedDrafts.length === draftItems.length
+                    ? 'checkbox'
+                    : 'square-outline'
+                }
+                size={20}
+                color="#059669"
+              />
+              <Text style={styles.bulkSelectAllText}>
+                Всі чернетки ({selectedDrafts.length}/{draftItems.length})
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              disabled={selectedDrafts.length === 0 || bulkPosting}
+              onPress={handleBulkPost}
+              style={[
+                styles.bulkPostBtn,
+                (selectedDrafts.length === 0 || bulkPosting) && { opacity: 0.5 },
+              ]}
+            >
+              <Text style={styles.bulkPostBtnText}>
+                {bulkPosting ? 'Проведення...' : `Провести (${selectedDrafts.length})`}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        )}
       </View>
 
       {loading ? (
@@ -320,18 +432,38 @@ export default function RealizationsListScreen() {
               subtitle="Спробуйте змінити період або створити новий документ"
             />
           }
-          renderItem={({ item }) => (
+          renderItem={({ item }) => {
+            const isDraft = item.status !== 'POSTED' && item.status !== 'CANCELED';
+            const isSelected = isDraft && selectedIds.has(item.id);
+            return (
             <TouchableOpacity
               activeOpacity={0.75}
-              onPress={() => nav.push({ name: 'RealizationDetails', id: item.id })}
+              onPress={() => {
+                if (selectMode) {
+                  if (isDraft) toggleSelectItem(item.id);
+                } else {
+                  nav.push({ name: 'RealizationDetails', id: item.id });
+                }
+              }}
               onLongPress={() => setActionItem(item)}
               style={[
                 styles.card,
-                { backgroundColor: colors.card, borderColor: colors.border },
+                {
+                  backgroundColor: isSelected ? (isDark ? '#064E3B' : '#ECFDF5') : colors.card,
+                  borderColor: isSelected ? '#059669' : colors.border,
+                  opacity: selectMode && !isDraft ? 0.55 : 1,
+                },
               ]}
             >
               <View style={styles.cardTop}>
                 <View style={styles.docNumRow}>
+                  {selectMode && isDraft && (
+                    <Ionicons
+                      name={isSelected ? 'checkbox' : 'square-outline'}
+                      size={20}
+                      color={isSelected ? '#059669' : '#9CA3AF'}
+                    />
+                  )}
                   <Text style={[styles.docNum, { color: colors.text }]}>
                     № {item.number || item.id.slice(0, 8)}
                   </Text>
@@ -361,7 +493,8 @@ export default function RealizationsListScreen() {
                 </Text>
               </View>
             </TouchableOpacity>
-          )}
+            );
+          }}
         />
       )}
 
@@ -431,4 +564,25 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   amount: { fontSize: 16, fontWeight: '800' },
+  bulkBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    gap: 8,
+  },
+  bulkSelectAllBtn: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  bulkSelectAllText: { fontSize: 13, fontWeight: '600', color: '#065F46' },
+  bulkPostBtn: {
+    backgroundColor: '#059669',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 8,
+  },
+  bulkPostBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
 });

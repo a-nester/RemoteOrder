@@ -47,6 +47,16 @@ export const RealizationService = {
     return response.data;
   },
 
+  bulkPostRealizations: async (ids: string[]): Promise<{
+    totalRequested: number;
+    posted: Array<{ id: string; number: string; counterpartyName: string; profit: number }>;
+    skipped: Array<{ id: string; number: string; counterpartyName: string; reason: string }>;
+    failed: Array<{ id: string; number: string; counterpartyName: string; error: string; code?: string; details?: any }>;
+  }> => {
+    const response = await apiClient.post('/realizations/bulk-post', { ids });
+    return response.data;
+  },
+
   unpostRealization: async (id: string): Promise<{ success: boolean }> => {
     const response = await apiClient.post<{ success: boolean }>(
       `/realizations/${id}/unpost`,
