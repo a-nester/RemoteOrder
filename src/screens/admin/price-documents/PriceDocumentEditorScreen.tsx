@@ -387,10 +387,10 @@ export default function PriceDocumentEditorScreen({ onBack, documentId }: Props)
                 <FlatList
                     data={items}
                     keyExtractor={item => item.productId}
-                    renderItem={({ item }) => (
+                    renderItem={({ item, index }) => (
                         <View style={styles.itemRow}>
                             <View style={{ flex: 1, paddingRight: 6 }}>
-                                <Text style={styles.itemName}>{item.productName || 'Product'}</Text>
+                                <Text style={styles.itemName}>{index + 1}. {item.productName || 'Product'}</Text>
                                 <Text style={styles.itemUnit}>{item.unit}</Text>
                             </View>
                             <TextInput

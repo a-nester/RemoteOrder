@@ -343,12 +343,12 @@ export default function ClientPriceDocumentEditorScreen({ id }: { id?: string })
             <SearchBar value={search} onChangeText={setSearch} placeholder="Пошук товару..." />
           </View>
         }
-        renderItem={({ item }) => (
+        renderItem={({ item, index }) => (
           <View
             style={[styles.itemCard, { backgroundColor: colors.card, borderColor: colors.border }]}
           >
             <View style={{ flex: 1 }}>
-              <Text style={[styles.itemName, { color: colors.text }]}>{item.productName}</Text>
+              <Text style={[styles.itemName, { color: colors.text }]}>{index + 1}. {item.productName}</Text>
               <Text style={styles.meta}>
                 Вхід: {formatMoney(item.costPrice)} • База: {formatMoney(item.basePrice)}
               </Text>

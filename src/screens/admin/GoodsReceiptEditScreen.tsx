@@ -277,7 +277,7 @@ export default function GoodsReceiptEditScreen({ onBack, receiptId }: Props) {
                     {doc.items?.map((item, index) => (
                         <View key={index} style={styles.itemRow}>
                             <View style={styles.itemMain}>
-                                <Text style={styles.itemName}>{item.productName || 'Product'}</Text>
+                                <Text style={styles.itemName}>{index + 1}. {item.productName || 'Product'}</Text>
                                 <View style={styles.itemInputs}>
                                     <View style={styles.inputWrapper}>
                                         <Text style={styles.inputLabel}>Qty</Text>
